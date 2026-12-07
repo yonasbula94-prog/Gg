@@ -20,7 +20,7 @@ import {
   ThemeVariantId,
 } from '../types/procurement';
 import { calculateJob, getJobCompletionMetrics, getResolvedEndUser } from './calculations';
-import { createBlankJob } from '../store/storage';
+import { createBlankItemRow, createBlankJob } from '../store/storage';
 import { shareOrDownloadBlob } from './platform';
 import { ParsedSupplierQuote, parseGenericSupplierXlsx } from './supplierQuoteParser';
 
@@ -167,6 +167,15 @@ interface TradeSheetOptions {
   /** false writes the blank template: no job data, totals stay as formulas */
   includeCurrentData: boolean;
   docNumber: string;
+  /** Dynamic slot count (>= 20) for live workbook formulas */
+  slotCount?: number;
+  /** Row index of first item on PROFORMA INVOICE */
+  piFirstRow?: number;
+  /** Row index of GOODS SUBTOTAL on PROFORMA INVOICE */
+  piTotalRow?: number;
+  /** Row index of header & first item on PACKING LIST */
+  plHeaderRow?: number;
+  plFirstRow?: number;
   /** live mode: PROFORMA INVOICE column letter for each custom column id */
   piCustomLetter?: Map<string, string>;
 }
@@ -180,19 +189,18 @@ interface TradeCtx {
 
 type TradeMetaPairs = { left: [string, string][]; right: [string, string][] };
 
-const TRADE_FIRST_ROW = 12; // first item row on the trade sheets
-const TRADE_SLOTS = 20; // item rows mirrored from PROFORMA INVOICE items
+// Simplified Page 1 top header: rows 5-7 = TO/ATTN/ADDRESS (left) & DATE/DOCUMENT NO./REFERENCE (right); row 9 = repeating table header
+const TRADE_HEADER_ROW = 9;
+const TRADE_FIRST_ROW = 10;
 // Print margins shared by every printable sheet (inches)
 const PRINT_MARGINS = { left: 0.4, right: 0.4, top: 0.5, bottom: 0.5, header: 0.25, footer: 0.25 };
 
-// Proforma layout: metadata rows 5-10, table header row 12, items rows 13-32, totals rows 33-35
-const PI_HEADER_ROW = 12;
-const PI_FIRST_ROW = 13;
-const PI_SLOTS = 20;
-const PI_TOTAL_ROW = 33;
-const PRICE_CALC_FIRST_ROW = 17; // PRICE CALC item rows
+// Proforma layout: metadata rows 5-7, table header row 9, items rows 10..(9+slotCount)
+const PI_HEADER_ROW = 9;
+const PI_FIRST_ROW = 10;
+const PRICE_CALC_FIRST_ROW = 17; // PRICE CALC item rows start at 17
 
-function addTradeWorksheet(wb: ExcelJS.Workbook, prefix: DocPrefix, hasCustomCols: boolean, onePage: boolean): ExcelJS.Worksheet {
+function addTradeWorksheet(wb: ExcelJS.Workbook, prefix: DocPrefix, hasCustomCols: boolean): ExcelJS.Worksheet {
   const isLogistics = prefix === 'PL' || prefix === 'DN';
   return wb.addWorksheet(DOC_META[prefix].sheetName, {
     views: [{ showGridLines: false }],
@@ -201,21 +209,24 @@ function addTradeWorksheet(wb: ExcelJS.Workbook, prefix: DocPrefix, hasCustomCol
       orientation: isLogistics || hasCustomCols ? 'landscape' : 'portrait',
       fitToPage: true,
       fitToWidth: 1,
-      // Workbook sheets carry 20 formula rows: keep each sheet on one printed page
-      fitToHeight: onePage ? 1 : 0,
+      fitToHeight: 0, // Automatic vertical A4 page breaks
       margins: { left: 0.4, right: 0.4, top: 0.45, bottom: 0.45, header: 0.2, footer: 0.2 },
     },
   });
 }
 
-/** Header metadata rows 5-9 for each trade document. */
+/**
+ * Top header metadata rows 5-7:
+ * Left: Customer / Supplier TO: details (Page 1 only).
+ * Right: DATE, DOCUMENT NO., REFERENCE only (Commercial/Shipment details live below Grand Total).
+ */
 function tradeMetaPairs(
   job: ProcurementJob,
   company: CompanyProfile,
   prefix: DocPrefix,
   endUser: string,
   issued: ProcurementJob['issuedDocs'][DocPrefix],
-  calc: ReturnType<typeof calculateJob>,
+  docNumber: string,
   useData: boolean
 ): TradeMetaPairs {
   const meta = DOC_META[prefix];
@@ -229,61 +240,50 @@ function tradeMetaPairs(
       ? (company.endUserAddresses?.[job.controls.endUserSelect] ?? job.controls.endUserAddress)
       : job.controls.endUserAddress;
 
+  const refStr = isPO
+    ? [job.controls.supplierRef, job.issuedDocs.PI?.docNumber].filter(Boolean).join(' / ') || '—'
+    : prefix === 'PL' || prefix === 'DN'
+    ? [job.issuedDocs.PI?.docNumber, job.controls.customerPoRef || job.controls.rfqRef].filter(Boolean).join(' / ') || '—'
+    : [job.controls.rfqRef, job.controls.customerPoRef].filter(Boolean).join(' / ') || '—';
+
   const left: [string, string][] = isPO
     ? [
         ['SUPPLIER', job.controls.supplierName || '—'],
+        ['ATTN / REF', job.controls.supplierRef || '—'],
         ['ADDRESS', job.controls.supplierAddress || '—'],
-        ['SUPPLIER REF', job.controls.supplierRef || '—'],
-        ['INCOTERM', `${job.controls.incoterm} · ${job.controls.destination}`],
-        ['CURRENCY', job.controls.currency],
       ]
     : [
-        [meta.recipientLabel, endUser],
+        [meta.recipientLabel, endUser || '—'],
         ['ATTN / CONTACT', job.controls.endUserContact || '—'],
         ['ADDRESS', resolvedAddress || '—'],
-        ['INCOTERM / DEST', `${job.controls.incoterm} · ${job.controls.destination}`],
-        ['CURRENCY', job.controls.currency],
       ];
 
-  const right: [string, string][] =
-    prefix === 'PL'
-      ? [
-          ['DATE', issueDate],
-          ['SHIP DATE', job.controls.shipDate || '—'],
-          ['PORT OF LOADING', job.controls.portOfLoading || '—'],
-          ['PI REFERENCE', job.issuedDocs.PI?.docNumber || '—'],
-          ['TOTAL BOXES', String(calc.totalBoxes || '—')],
-        ]
-      : prefix === 'DN'
-      ? [
-          ['DATE', issueDate],
-          ['DELIVERY DATE', job.controls.deliveryDate || '—'],
-          ['TRANSPORT REF', job.controls.transportRef || '—'],
-          ['RECEIVED BY', job.controls.receivedBy || '—'],
-          ['PI REFERENCE', job.issuedDocs.PI?.docNumber || '—'],
-        ]
-      : [
-          ['DATE', issueDate],
-          ['RFQ / TENDER REF', job.controls.rfqRef || '—'],
-          ['CUSTOMER PO REF', job.controls.customerPoRef || '—'],
-          ['PAYMENT TERMS', job.controls.paymentTerms || '—'],
-          ['LEAD TIME', job.controls.deliveryLeadTime || '—'],
-        ];
+  const right: [string, string][] = [
+    ['DATE', issueDate],
+    ['DOCUMENT NO.', docNumber || 'PENDING - not issued yet'],
+    ['REFERENCE', refStr],
+  ];
 
   if (useData) return { left, right };
-  const blank = (pairs: [string, string][]): [string, string][] => pairs.map(([label]) => [label, ''] as [string, string]);
-  return { left: blank(left), right: blank(right) };
+  return {
+    left: left.map(([label]) => [label, ''] as [string, string]),
+    right: [
+      ['DATE', issueDate],
+      ['DOCUMENT NO.', ''],
+      ['REFERENCE', ''],
+    ],
+  };
 }
 
 function writeTradeMetaBlock(ctx: TradeCtx, pairs: TradeMetaPairs): void {
   const { ws, theme, fontName, lastCol } = ctx;
   ws.getRow(4).height = 8;
-  // Right-hand labels span two columns so names such as "PAYMENT TERMS" are not cut off
   const rightLabelCol = Math.max(5, lastCol - 3);
   const rightValStart = rightLabelCol + 2;
-  for (let i = 0; i < 5; i++) {
+  const rowCount = Math.min(pairs.left.length, pairs.right.length);
+  for (let i = 0; i < rowCount; i++) {
     const r = 5 + i;
-    ws.getRow(r).height = 26;
+    ws.getRow(r).height = 24;
 
     ws.mergeCells(r, 2, r, 3);
     ws.getCell(r, 2).value = pairs.left[i][0];
@@ -301,24 +301,36 @@ function writeTradeMetaBlock(ctx: TradeCtx, pairs: TradeMetaPairs): void {
     if (lastCol > rightValStart) {
       ws.mergeCells(r, rightValStart, r, lastCol);
     }
+    const isPendingDocNo = pairs.right[i][0] === 'DOCUMENT NO.' && pairs.right[i][1].startsWith('PENDING');
     ws.getCell(r, rightValStart).value = pairs.right[i][1];
-    ws.getCell(r, rightValStart).font = { name: fontName, size: 10, bold: i === 0, color: { argb: theme.excel.formulaFont } };
+    ws.getCell(r, rightValStart).font = {
+      name: fontName,
+      size: 10,
+      bold: i <= 1,
+      color: { argb: isPendingDocNo ? 'FFB91C1C' : theme.excel.formulaFont },
+    };
     ws.getCell(r, rightValStart).alignment = { horizontal: 'right', vertical: 'middle', wrapText: true };
   }
-  ws.getRow(10).height = 10;
+  ws.getRow(8).height = 8;
 }
 
-/** Totals row for DN / PL (quantity, cartons, net and gross weight). */
+/** Totals row + summary rows (Cartons, Net Wt, Gross Wt, Total Dimensions) for DN / PL matching SAMPLE_2. */
 function writeLogisticsTotals(
   ctx: TradeCtx,
   row: number,
   cols: { qty: number; carton: number; netWt: number; grossWt: number },
-  vals: { qty: ExcelJS.CellValue; cartons: ExcelJS.CellValue; net: ExcelJS.CellValue; gross: ExcelJS.CellValue }
-): void {
+  vals: {
+    qty: ExcelJS.CellValue;
+    cartons: ExcelJS.CellValue;
+    net: ExcelJS.CellValue;
+    gross: ExcelJS.CellValue;
+    dimensions: string;
+  }
+): number {
   const { ws, theme, fontName, lastCol } = ctx;
   const totRow = ws.getRow(row);
   totRow.height = 24;
-  totRow.getCell(2).value = 'TOTALS';
+  totRow.getCell(2).value = 'TOTAL';
   totRow.getCell(2).alignment = { horizontal: 'left', vertical: 'middle' };
 
   const put = (col: number, value: ExcelJS.CellValue, numFmt: string | null, align: 'center' | 'right') => {
@@ -342,6 +354,33 @@ function writeLogisticsTotals(
       bottom: mediumBorder(theme.excel.strongBorderColor),
     };
   }
+
+  // Logistics breakdown rows (Cartons, Net Wt, Gross Wt, Dimensions) matching SAMPLE_2
+  const summaryRows: [string, ExcelJS.CellValue, string | null][] = [
+    ['TOTAL NUMBER OF CARTONS', vals.cartons || '—', null],
+    ['TOTAL NET WEIGHT (KG)', vals.net, '#,##0.00'],
+    ['TOTAL GROSS WEIGHT (KG)', vals.gross, '#,##0.00'],
+    ['TOTAL DIMENSIONS (L × W × H, CM)', vals.dimensions || '—', null],
+  ];
+  let cursor = row + 1;
+  summaryRows.forEach(([label, value, fmt]) => {
+    const r = ws.getRow(cursor);
+    r.height = 20;
+    const valCol = lastCol;
+    if (valCol - 1 > 2) ws.mergeCells(cursor, 2, cursor, valCol - 1);
+    r.getCell(2).value = label;
+    r.getCell(2).font = { name: fontName, size: 9, bold: true, color: { argb: 'FF334155' } };
+    r.getCell(2).alignment = { horizontal: 'left', vertical: 'middle' };
+    r.getCell(valCol).value = value;
+    if (fmt) r.getCell(valCol).numFmt = fmt;
+    r.getCell(valCol).font = { name: fontName, size: 10, bold: true, color: { argb: theme.excel.formulaFont } };
+    r.getCell(valCol).alignment = { horizontal: 'right', vertical: 'middle' };
+    for (let c = 2; c <= valCol; c++) {
+      r.getCell(c).border = { bottom: thinBorder(theme.excel.borderColor) };
+    }
+    cursor += 1;
+  });
+  return cursor + 1;
 }
 
 /** Right-aligned summary lines (goods, freight, grand total) flush to the value column. */
@@ -392,37 +431,126 @@ function writeSummaryLines(
   return row;
 }
 
-/** Remarks, bank line and signature lines under the totals. */
-function writeTradeFooter(ctx: TradeCtx, cursor: number, job: ProcurementJob, company: CompanyProfile, prefix: DocPrefix): void {
-  const { ws, fontName, lastCol } = ctx;
+/**
+ * Relocated Commercial & Shipment Details + Bank Details + Remarks + Signatures below Grand Total
+ * (matching SAMPLE_1 & SAMPLE_2).
+ */
+function writeTradeFooter(
+  ctx: TradeCtx,
+  cursor: number,
+  job: ProcurementJob,
+  company: CompanyProfile,
+  prefix: DocPrefix,
+  useData = true
+): void {
+  const { ws, theme, fontName, lastCol } = ctx;
   let row = cursor;
 
-  // Footer Remarks & Authorization (100% editable per job; empty omits cleanly)
-  if (job.controls.remarks.trim()) {
+  const isPO = prefix === 'PO';
+  const sectionTitle =
+    prefix === 'PL'
+      ? 'SHIPMENT DETAILS'
+      : prefix === 'DN'
+      ? 'DELIVERY & SHIPMENT DETAILS'
+      : isPO
+      ? 'PURCHASE ORDER TERMS & DETAILS'
+      : 'TERMS OF SALE';
+
+  const detailPairs: [string, string][] =
+    prefix === 'PL'
+      ? [
+          ['Shipment date', useData ? job.controls.shipDate || '—' : ''],
+          ['Port of loading', useData ? job.controls.portOfLoading || '—' : ''],
+          ['Incoterm & destination', useData ? `${job.controls.incoterm} · ${job.controls.destination}` : ''],
+          ['Transport / vessel / AWB ref.', useData ? job.controls.transportRef || '—' : ''],
+          ['PI / Customer PO ref.', useData ? [job.issuedDocs.PI?.docNumber, job.controls.customerPoRef].filter(Boolean).join(' / ') || '—' : ''],
+        ]
+      : prefix === 'DN'
+      ? [
+          ['Delivery date', useData ? job.controls.deliveryDate || '—' : ''],
+          ['Transport / vessel / truck ref.', useData ? job.controls.transportRef || '—' : ''],
+          ['Incoterm & destination', useData ? `${job.controls.incoterm} · ${job.controls.destination}` : ''],
+          ['Received by', useData ? job.controls.receivedBy || '—' : ''],
+          ['PI / Customer PO ref.', useData ? [job.issuedDocs.PI?.docNumber, job.controls.customerPoRef].filter(Boolean).join(' / ') || '—' : ''],
+        ]
+      : isPO
+      ? [
+          ['Price & Incoterm', useData ? `${job.controls.incoterm} · ${job.controls.destination} (${job.controls.currency})` : ''],
+          ['Supplier quote ref.', useData ? job.controls.supplierRef || '—' : ''],
+          ['PI cross-ref.', useData ? job.issuedDocs.PI?.docNumber || '—' : ''],
+          ['Payment', useData ? job.controls.paymentTerms || '—' : ''],
+          ['Delivery', useData ? job.controls.deliveryLeadTime || '—' : ''],
+        ]
+      : [
+          ['Price', useData ? `${job.controls.incoterm} · ${job.controls.destination} (${job.controls.currency})` : ''],
+          ['Payment', useData ? job.controls.paymentTerms || '—' : ''],
+          ['Delivery', useData ? job.controls.deliveryLeadTime || '—' : ''],
+          ['RFQ / Customer PO ref.', useData ? [job.controls.rfqRef, job.controls.customerPoRef].filter(Boolean).join(' / ') || '—' : ''],
+        ];
+
+  // Section header
+  ws.getRow(row).height = 22;
+  ws.mergeCells(row, 2, row, lastCol);
+  const hdrCell = ws.getCell(row, 2);
+  hdrCell.value = sectionTitle;
+  hdrCell.font = { name: fontName, size: 10, bold: true, color: { argb: theme.excel.strongBorderColor } };
+  hdrCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: theme.excel.subHeaderFill } };
+  hdrCell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+  row += 1;
+
+  const valStartCol = Math.min(4, lastCol);
+  detailPairs.forEach(([label, val]) => {
+    ws.getRow(row).height = 20;
+    ws.mergeCells(row, 2, row, 3);
+    const lc = ws.getCell(row, 2);
+    lc.value = label;
+    lc.font = { name: fontName, size: 9, bold: true, color: { argb: 'FF475569' } };
+    lc.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+    if (lastCol > valStartCol) ws.mergeCells(row, valStartCol, row, lastCol);
+    const vc = ws.getCell(row, valStartCol);
+    vc.value = val;
+    vc.font = { name: fontName, size: 9, color: { argb: theme.excel.formulaFont } };
+    vc.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
+    for (let c = 2; c <= lastCol; c++) {
+      ws.getCell(row, c).border = { bottom: thinBorder(theme.excel.borderColor) };
+    }
+    row += 1;
+  });
+
+  row += 1;
+
+  if (prefix === 'PI' || prefix === 'CI') {
+    ws.getRow(row).height = 20;
+    ws.mergeCells(row, 2, row, lastCol);
+    const bHdr = ws.getCell(row, 2);
+    bHdr.value = 'BANK DETAILS';
+    bHdr.font = { name: fontName, size: 10, bold: true, color: { argb: theme.excel.strongBorderColor } };
+    bHdr.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: theme.excel.subHeaderFill } };
+    bHdr.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+    row += 1;
+
+    ws.getRow(row).height = 22;
+    ws.mergeCells(row, 2, row, lastCol);
+    const bank = ws.getCell(row, 2);
+    bank.value = `${company.bankDetails}  |  ${company.trn}`;
+    bank.font = { name: fontName, size: 9, color: { argb: 'FF334155' } };
+    bank.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true, indent: 1 };
+    row += 2;
+  }
+
+  // Footer Remarks & Authorization
+  if (useData && job.controls.remarks.trim()) {
     ws.mergeCells(row, 2, row, lastCol);
     const rem = ws.getCell(row, 2);
     rem.value = `Remarks: ${job.controls.remarks.trim()}`;
     rem.font = { name: fontName, size: 9, italic: true, color: { argb: 'FF475569' } };
-    row += 1;
-  }
-
-  if (prefix === 'PI' || prefix === 'CI') {
-    ws.mergeCells(row, 2, row, lastCol);
-    const bank = ws.getCell(row, 2);
-    bank.value = `${company.bankDetails}  |  ${company.trn}`;
-    bank.font = { name: fontName, size: 9, color: { argb: 'FF475569' } };
     row += 2;
-  } else {
-    row += 1;
   }
 
-  // Editable Signature Lines (left & right; leaving empty omits label cleanly)
-  const leftSig = (job.controls.authorizedSignatory ?? '').trim();
+  const leftSig = (job.controls.authorizedSignatory ?? '').trim() || 'Prepared by';
   const rightSig = (job.controls.counterpartySignatory ?? '').trim();
-  if (leftSig) {
-    ws.getCell(row, 2).value = `${leftSig}: ___________________________`;
-    ws.getCell(row, 2).font = { name: fontName, size: 9, bold: true, color: { argb: 'FF334155' } };
-  }
+  ws.getCell(row, 2).value = `${leftSig}: ___________________________`;
+  ws.getCell(row, 2).font = { name: fontName, size: 9, bold: true, color: { argb: 'FF334155' } };
   if (rightSig) {
     const rightSigCol = Math.max(6, lastCol - 2);
     ws.getCell(row, rightSigCol).value = `${rightSig}: ___________________________`;
@@ -604,14 +732,15 @@ function renderTradeSheet(
   ws.columns = [{ width: 2 }, ...colSpecs.map((c) => ({ width: c.width }))];
 
   styleBannerHeader(wb, ws, theme, company, meta.title, opts.docNumber, colCount);
-  ws.pageSetup.printTitlesRow = '11:11'; // table header repeats on each printed page
+  // Repeating Table Header Row at top of continuation pages (excludes TO: customer detail section)
+  ws.pageSetup.printTitlesRow = `${TRADE_HEADER_ROW}:${TRADE_HEADER_ROW}`;
   const ctx: TradeCtx = { ws, theme, fontName, lastCol };
 
-  // Metadata block (rows 5-9)
-  writeTradeMetaBlock(ctx, tradeMetaPairs(job, company, prefix, endUser, issued, calc, useData));
+  // Top Header (Page 1 only): TO: recipient (left) + DATE / DOCUMENT NO. / REFERENCE (right)
+  writeTradeMetaBlock(ctx, tradeMetaPairs(job, company, prefix, endUser, issued, opts.docNumber, useData));
 
-  // Table header (row 11)
-  const headerRow = ws.getRow(11);
+  // Table header (row 9)
+  const headerRow = ws.getRow(TRADE_HEADER_ROW);
   headerRow.height = 26;
   colSpecs.forEach((spec, idx) => {
     const cell = headerRow.getCell(idx + 2);
@@ -628,37 +757,45 @@ function renderTradeSheet(
     };
   });
 
+  const liveSlots = opts.slotCount ?? Math.max(20, job.items.length);
+  const piFirstRow = opts.piFirstRow ?? PI_FIRST_ROW;
+  const piTotalRow = opts.piTotalRow ?? (piFirstRow + liveSlots);
+  const plHeaderRow = opts.plHeaderRow ?? TRADE_HEADER_ROW;
+  const plFirstRow = opts.plFirstRow ?? TRADE_FIRST_ROW;
+
   const colNumOf = (key: string) => colSpecs.findIndex((c) => c.key === key) + 2;
   const colLetterOf = (key: string): string | null => {
     const n = colNumOf(key);
     return n >= 2 ? colToLetter(n) : null;
   };
-  // Live mode: SUM over the 20 item rows. Values mode: no formula.
+  // Live mode: SUM over dynamic slots. Values mode: static sums.
   const sumOf = (key: string): ExcelJS.CellValue | null => {
     const letter = colLetterOf(key);
     return live && letter
-      ? { formula: `SUM(${letter}${TRADE_FIRST_ROW}:${letter}${TRADE_FIRST_ROW + TRADE_SLOTS - 1})` }
+      ? { formula: `SUM(${letter}${TRADE_FIRST_ROW}:${letter}${TRADE_FIRST_ROW + liveSlots - 1})` }
       : null;
   };
 
   const activeRows = calc.rows.filter((r) => !r.isEmpty);
-  const rowCount = live ? TRADE_SLOTS : activeRows.length;
+  const rowCount = live ? liveSlots : activeRows.length;
+  const uniqueDims = Array.from(
+    new Set(activeRows.map((r) => (r.boxDims || '').trim()).filter(Boolean))
+  ).join('; ');
 
-  // Live cell: formula into PROFORMA INVOICE (rows 17-36) or PRICE CALC; static values only for logistics fields
   const staticCell = (spec: IssuedColSpec, row: ComputedRow | undefined): ExcelJS.CellValue => {
     if (!useData || !row) return '';
     const v = spec.getValue(row, 0);
     return v === null || v === undefined ? '' : v;
   };
   const liveCell = (spec: IssuedColSpec, i: number): ExcelJS.CellValue => {
-    const piRow = PI_FIRST_ROW + i;
+    const piRow = piFirstRow + i;
     const tRow = TRADE_FIRST_ROW + i;
     const piRef = (col: string): ExcelJS.CellValue => ({
       formula: `IF('PROFORMA INVOICE'!${col}${piRow}="","",'PROFORMA INVOICE'!${col}${piRow})`,
     });
     switch (spec.key) {
       case 'no':
-        return { formula: `IF('PROFORMA INVOICE'!C${piRow}="","",${i + 1})` };
+        return { formula: `IF(AND('PROFORMA INVOICE'!C${piRow}="",'PROFORMA INVOICE'!D${piRow}=""),"",${i + 1})` };
       case 'requested':
         return piRef('C');
       case 'offered':
@@ -684,9 +821,8 @@ function renderTradeSheet(
       case 'net_wt':
       case 'gross_wt': {
         if (prefix !== 'DN') return staticCell(spec, calc.rows[i]);
-        // Delivery note reads the shipment data from the packing list (linked, so edits there flow through)
-        const plRow = 17 + i; // packing list item rows 17-36 (fixed layout)
-        const hdr = `MATCH("${spec.header}",'PACKING LIST'!$A$16:$Z$16,0)`;
+        const plRow = plFirstRow + i;
+        const hdr = `MATCH("${spec.header}",'PACKING LIST'!$A$${plHeaderRow}:$Z$${plHeaderRow},0)`;
         const val = `INDEX('PACKING LIST'!$A${plRow}:$Z${plRow},${hdr})`;
         return { formula: `IFERROR(IF(${val}="","",${val}),"")` };
       }
@@ -729,7 +865,7 @@ function renderTradeSheet(
   }
 
   // Totals block
-  let cursor = TRADE_FIRST_ROW + rowCount + 1;
+  let cursor = TRADE_FIRST_ROW + Math.max(1, rowCount) + 1;
   if (isLogistics) {
     const cols = {
       qty: colNumOf('qty'),
@@ -737,13 +873,13 @@ function renderTradeSheet(
       netWt: colNumOf('net_wt'),
       grossWt: colNumOf('gross_wt'),
     };
-    writeLogisticsTotals(ctx, cursor, cols, {
+    cursor = writeLogisticsTotals(ctx, cursor, cols, {
       qty: sumOf('qty') ?? calc.totalQty,
       cartons: useData ? `${calc.totalBoxes} CTNS` : '',
       net: sumOf('net_wt') ?? calc.plTotalNetWt,
       gross: sumOf('gross_wt') ?? calc.plTotalGrossWt,
+      dimensions: useData ? uniqueDims : '',
     });
-    cursor += 2;
   } else if (isPO) {
     const poTotal = sumOf('total_val') ?? (useData ? calc.totalSupplierCost : '');
     cursor =
@@ -766,11 +902,11 @@ function renderTradeSheet(
         ctx,
         cursor,
         [
-          { label: 'GOODS SUBTOTAL', value: live ? piRef(PI_TOTAL_ROW) : calc.goodsSubtotal },
-          { label: freightLabel, value: live ? piRef(PI_TOTAL_ROW + 1) : calc.customerFreight },
+          { label: 'GOODS SUBTOTAL', value: live ? piRef(piTotalRow) : calc.goodsSubtotal },
+          { label: freightLabel, value: live ? piRef(piTotalRow + 1) : calc.customerFreight },
           {
-            label: `GRAND TOTAL (${job.controls.currency})`,
-            value: live ? piRef(PI_TOTAL_ROW + 2) : calc.grandTotal,
+            label: `GRAND TOTAL ${job.controls.incoterm} ${job.controls.destination} (${job.controls.currency})`,
+            value: live ? piRef(piTotalRow + 2) : calc.grandTotal,
             grand: true,
           },
         ],
@@ -778,7 +914,7 @@ function renderTradeSheet(
       ) + 1;
   }
 
-  if (useData) writeTradeFooter(ctx, cursor, job, company, prefix);
+  writeTradeFooter(ctx, cursor, job, company, prefix, useData);
 
   // Values-only export is print-only: protected so the layout cannot be changed by accident (no password)
   if (!live) {
@@ -801,7 +937,7 @@ export async function exportIssuedDocumentXlsx(
   wb.creator = company.name;
   wb.created = new Date();
 
-  const ws = addTradeWorksheet(wb, prefix, (job.customColumns || []).length > 0, false);
+  const ws = addTradeWorksheet(wb, prefix, (job.customColumns || []).length > 0);
   renderTradeSheet(wb, ws, job, prefix, theme, company, { mode: 'values', includeCurrentData: true, docNumber });
 
   const buffer = await wb.xlsx.writeBuffer();
@@ -833,18 +969,29 @@ export async function exportJobTemplateXlsx(
   wb.creator = company.name;
   wb.created = new Date();
 
+  const slotCount = Math.max(20, job.items.length);
+  const piTotalRow = PI_FIRST_ROW + slotCount;
+  const pcTotalsRow = PRICE_CALC_FIRST_ROW + slotCount;
+  const pcBaseFreightRow = pcTotalsRow + 1;
+  const pcDocChargeRow = pcTotalsRow + 2;
+  const pcInlandRow = pcTotalsRow + 3;
+  const pcSubFreightRow = pcTotalsRow + 4;
+  const pcCustomerFreightRow = pcTotalsRow + 5;
+  const piDocNo =
+    includeCurrentData && job.issuedDocs.PI && !job.issuedDocs.PI.isVoided ? job.issuedDocs.PI.docNumber : '';
+
   // --- SHEET 2: PROFORMA INVOICE (input form) ---
-  // Same layout as the other trade documents: metadata on rows 5-10 (inputs are the value cells),
-  // table header row 12, items rows 13-32, totals rows 33-35. Importer reads it by label and row.
+  // Top header (rows 5-7): TO / ATTN / ADDRESS (left) & DATE / DOCUMENT NO. / REFERENCE (right).
+  // Table header on row 9 (repeats on continuation pages), dynamic items starting row 10, totals & relocated TERMS OF SALE / BANK DETAILS below.
   const wsPI = wb.addWorksheet('PROFORMA INVOICE', {
     views: [{ showGridLines: false }],
     pageSetup: { paperSize: 9, orientation: 'portrait', fitToPage: true, fitToWidth: 1, fitToHeight: 0 },
   });
   wsPI.columns = [
     { width: 2 },
-    { width: 13 }, // B: No. (wide enough for the logo tile)
+    { width: 13 }, // B: No.
     { width: 28 }, // C: Requested Desc
-    { width: 32 }, // D: Offered Desc (also the metadata input column)
+    { width: 32 }, // D: Offered Desc
     { width: 9 }, // E: UoM
     { width: 9 }, // F: Qty
     { width: 15 }, // G: Unit Price
@@ -859,12 +1006,11 @@ export async function exportJobTemplateXlsx(
     theme,
     company,
     'PROFORMA INVOICE',
-    includeCurrentData && job.issuedDocs.PI && !job.issuedDocs.PI.isVoided ? job.issuedDocs.PI.docNumber : '',
+    piDocNo,
     7
   );
   wsPI.getRow(4).height = 8;
 
-  const piDefault = (value: string, fallback: string) => (includeCurrentData ? value : fallback);
   const piEndUser = includeCurrentData ? job.controls.endUserSelect : company.endUsers[0] || 'AIAA (Asmara International Airport)';
   const piLabel = (addr: string, text: string) => {
     wsPI.getCell(addr).value = text;
@@ -877,22 +1023,18 @@ export async function exportJobTemplateXlsx(
     wsPI.getCell(addr).alignment = { horizontal: 'left', vertical: 'middle', wrapText: true };
   };
 
-  // Left pairs: label B:C, input D. Right pairs: label E:F, input G:H.
   const piLeft: [string, string, string | number, boolean][] = [
     ['TO', 'D5', piEndUser, true],
-    ['CUSTOM NAME', 'D6', includeCurrentData ? job.controls.customEndUser : '', false],
-    ['ATTN / CONTACT', 'D7', includeCurrentData ? job.controls.endUserContact : '', false],
-    ['ADDRESS', 'D8', includeCurrentData ? job.controls.endUserAddress : '', false],
-    ['INCOTERM', 'D9', piDefault(job.controls.incoterm, 'CIF'), false],
-    ['CURRENCY', 'D10', piDefault(job.controls.currency, 'USD'), false],
+    ['ATTN / CONTACT', 'D6', includeCurrentData ? job.controls.endUserContact : '', false],
+    ['ADDRESS', 'D7', includeCurrentData ? job.controls.endUserAddress : '', false],
   ];
+  const piRefVal = includeCurrentData
+    ? [job.controls.rfqRef, job.controls.customerPoRef].filter(Boolean).join(' / ') || '—'
+    : '';
   const piRight: [string, string, string | number][] = [
     ['DATE', 'G5', new Date().toISOString().slice(0, 10)],
-    ['RFQ / TENDER REF', 'G6', includeCurrentData ? job.controls.rfqRef : ''],
-    ['CUSTOMER PO REF', 'G7', includeCurrentData ? job.controls.customerPoRef : ''],
-    ['PAYMENT TERMS', 'G8', piDefault(job.controls.paymentTerms, '50% Advance with PO, 50% Prior to Shipment')],
-    ['LEAD TIME', 'G9', piDefault(job.controls.deliveryLeadTime, '4–6 Weeks from PO Confirmation')],
-    ['DESTINATION', 'G10', piDefault(job.controls.destination, 'Massawa Seaport')],
+    ['DOCUMENT NO.', 'G6', piDocNo || 'PENDING - not issued yet'],
+    ['REFERENCE', 'G7', piRefVal],
   ];
   piLeft.forEach(([label, addr, value, bold], i) => {
     const row = 5 + i;
@@ -905,16 +1047,22 @@ export async function exportJobTemplateXlsx(
     wsPI.mergeCells(row, 5, row, 6);
     piLabel(`E${row}`, label);
     wsPI.mergeCells(row, 7, row, 8);
-    piInput(addr, value);
-    if (i === 0) wsPI.getCell(addr).font = { name: fontName, size: 10, bold: true, color: { argb: theme.excel.formulaFont } };
+    piInput(addr, value, i <= 1);
+    wsPI.getCell(addr).alignment = { horizontal: 'right', vertical: 'middle', wrapText: true };
+    if (i === 1 && !piDocNo) {
+      wsPI.getCell(addr).font = { name: fontName, size: 10, bold: true, color: { argb: 'FFB91C1C' } };
+    } else if (i === 0) {
+      wsPI.getCell(addr).font = { name: fontName, size: 10, bold: true, color: { argb: theme.excel.formulaFont } };
+    }
   });
+  wsPI.getRow(8).height = 8;
   wsPI.getCell('D5').dataValidation = {
     type: 'list',
     allowBlank: true,
     formulae: [`CONTROLS!$A$2:$A$${Math.max(2, company.endUsers.length + 1)}`],
   };
 
-  // Table header (row 12)
+  // Table header (row 9)
   const piHeaders = ['No.', 'Requested Description', 'Offered Description', 'UoM', 'Qty', 'Unit Price', 'Total Price'];
   wsPI.getRow(PI_HEADER_ROW).height = 25;
   piHeaders.forEach((h, i) => {
@@ -925,9 +1073,9 @@ export async function exportJobTemplateXlsx(
     cell.alignment = { vertical: 'middle', horizontal: i === 0 || i === 3 ? 'center' : i >= 4 ? 'right' : 'left' };
   });
 
-  for (let i = 0; i < PI_SLOTS; i++) {
+  for (let i = 0; i < slotCount; i++) {
     const r = PI_FIRST_ROW + i;
-    const pc = PRICE_CALC_FIRST_ROW + i; // PRICE CALC keeps rows 17-36
+    const pc = PRICE_CALC_FIRST_ROW + i; // PRICE CALC keeps rows starting at 17
     const item = includeCurrentData ? job.items[i] : null;
     wsPI.getRow(r).height = 22;
 
@@ -963,12 +1111,11 @@ export async function exportJobTemplateXlsx(
     wsPI.getCell(r, 8).numFmt = '#,##0.00';
   }
 
-  // PI totals (rows 33-35, ZERO VAT on customer-facing PI)
+  // PI totals (ZERO VAT on customer-facing PI)
   const piSummary: [number, string, string, boolean][] = [
-    [PI_TOTAL_ROW, 'GOODS SUBTOTAL', `SUM(H${PI_FIRST_ROW}:H${PI_FIRST_ROW + PI_SLOTS - 1})`, false],
-    // Label is a formula so it follows the freight method chosen on PRICE CALC (E5)
-    [PI_TOTAL_ROW + 1, '="FREIGHT & DOCUMENTATION · "&IF(\'PRICE CALC\'!E5="SEA","SEA","AIR")&" FREIGHT"', "'PRICE CALC'!R41", false],
-    [PI_TOTAL_ROW + 2, 'GRAND TOTAL', `H${PI_TOTAL_ROW}+H${PI_TOTAL_ROW + 1}`, true],
+    [piTotalRow, 'GOODS SUBTOTAL', `SUM(H${PI_FIRST_ROW}:H${PI_FIRST_ROW + slotCount - 1})`, false],
+    [piTotalRow + 1, '="FREIGHT & DOCUMENTATION · "&IF(\'PRICE CALC\'!E5="SEA","SEA","AIR")&" FREIGHT"', `'PRICE CALC'!R${pcCustomerFreightRow}`, false],
+    [piTotalRow + 2, `GRAND TOTAL ${job.controls.incoterm} ${job.controls.destination} (${job.controls.currency})`, `H${piTotalRow}+H${piTotalRow + 1}`, true],
   ];
   piSummary.forEach(([r, label, formula, isGrand]) => {
     wsPI.getRow(r).height = isGrand ? 26 : 21;
@@ -988,6 +1135,8 @@ export async function exportJobTemplateXlsx(
       }
     }
   });
+  // Relocated TERMS OF SALE & BANK DETAILS below Grand Total on PROFORMA INVOICE
+  writeTradeFooter({ ws: wsPI, theme, fontName, lastCol: 8 }, piTotalRow + 4, job, company, 'PI', includeCurrentData);
 
   // --- SHEET 2B: INTERNAL QUOTE (Confidential Supplier Offer & Commercial Terms) ---
   const wsIQ = wb.addWorksheet('INTERNAL QUOTE', {
@@ -1045,7 +1194,7 @@ export async function exportJobTemplateXlsx(
     cell.alignment = { vertical: 'middle', horizontal: i === 0 || i === 3 ? 'center' : i >= 4 ? 'right' : 'left' };
   });
 
-  for (let i = 0; i < 20; i++) {
+  for (let i = 0; i < slotCount; i++) {
     const r = 13 + i;
     const piR = PI_FIRST_ROW + i;
     const pcR = PRICE_CALC_FIRST_ROW + i;
@@ -1068,21 +1217,21 @@ export async function exportJobTemplateXlsx(
     wsIQ.getCell(r, 7).numFmt = '#,##0.00';
     wsIQ.getCell(r, 8).numFmt = '#,##0.00';
   }
-  wsIQ.getCell(34, 7).value = 'TOTAL SUPPLIER OFFER';
-  wsIQ.getCell(34, 7).font = { name: fontName, size: 10, bold: true };
-  wsIQ.getCell(34, 7).alignment = { horizontal: 'right', vertical: 'middle' };
-  wsIQ.getCell(34, 8).value = { formula: 'SUM(H13:H32)' };
-  wsIQ.getCell(34, 8).numFmt = '#,##0.00';
-  wsIQ.getCell(34, 8).font = { name: fontName, size: 10, bold: true, color: { argb: theme.excel.strongBorderColor } };
+  const iqTotalRow = 13 + slotCount + 1;
+  wsIQ.getCell(iqTotalRow, 7).value = 'TOTAL SUPPLIER OFFER';
+  wsIQ.getCell(iqTotalRow, 7).font = { name: fontName, size: 10, bold: true };
+  wsIQ.getCell(iqTotalRow, 7).alignment = { horizontal: 'right', vertical: 'middle' };
+  wsIQ.getCell(iqTotalRow, 8).value = { formula: `SUM(H13:H${13 + slotCount - 1})` };
+  wsIQ.getCell(iqTotalRow, 8).numFmt = '#,##0.00';
+  wsIQ.getCell(iqTotalRow, 8).font = { name: fontName, size: 10, bold: true, color: { argb: theme.excel.strongBorderColor } };
 
-  // --- SHEET 3: PRICE CALC (INTERNAL ONLY, E3 = Markup %, Col R = Active Unit Price, R41 = Customer Freight) ---
+  // --- SHEET 3: PRICE CALC (INTERNAL ONLY, E3 = Markup %, Col R = Active Unit Price, R(pcCustomerFreightRow) = Customer Freight) ---
   const wsPC = wb.addWorksheet('PRICE CALC', {
     views: [{ showGridLines: false }],
     pageSetup: { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 },
   });
   wsPC.pageSetup.margins = PRINT_MARGINS;
   wsPC.pageSetup.printTitlesRow = '16:16';
-  wsPC.pageSetup.fitToHeight = 1; // whole sheet, including the freight summary, prints on one page
   wsPC.columns = [
     { width: 2 },  // A spacer
     { width: 5 },  // B No
@@ -1142,14 +1291,14 @@ export async function exportJobTemplateXlsx(
   wsPC.getCell('O3').numFmt = '0.##%';
   wsPC.getCell('O3').font = { name: fontName, size: 10, bold: true, color: { argb: theme.excel.inputFont } };
 
-  // Controls Row 4: E4 = Internal VAT % (Baked into Unit Prices Cols N..R; set 0% to remove VAT)
+  // Controls Row 4: E4 = Internal VAT % (Fixed 5% when included, 0% when removed)
   const effectiveVat = includeCurrentData
     ? job.controls.includeVat !== false
-      ? job.controls.vatRate
+      ? 0.05
       : 0
     : 0.05;
   wsPC.getRow(4).height = 22;
-  wsPC.getCell('B4').value = 'INTERNAL VAT (E4 — 0% to remove):';
+  wsPC.getCell('B4').value = 'INTERNAL VAT (E4 — Fixed 5% or 0%):';
   wsPC.mergeCells('B4:D4');
   wsPC.getCell('B4').font = { name: fontName, size: 9, bold: true, color: { argb: 'FF991B1B' } };
   wsPC.getCell('E4').value = effectiveVat;
@@ -1161,7 +1310,6 @@ export async function exportJobTemplateXlsx(
     'Internal VAT (E4) is folded directly into Unit Prices (Cols N–R). End-user sheets (PI / QT / CI) NEVER show a VAT line.';
   wsPC.getCell('H4').font = { name: fontName, size: 9, italic: true, color: { argb: 'FF64748B' } };
 
-  // Rows 9-15 are spacing above the item table (the table position is fixed: PROFORMA INVOICE links to rows 17-36)
   for (let r = 9; r <= 15; r++) wsPC.getRow(r).height = 6;
   const pcHeaders = [
     'No.', 'Offered Description', 'Qty', 'Supplier Cost', 'Supplier Total',
@@ -1177,14 +1325,15 @@ export async function exportJobTemplateXlsx(
     cell.alignment = { vertical: 'middle', horizontal: i <= 1 ? 'left' : 'right', wrapText: true };
   });
 
-  for (let i = 0; i < 20; i++) {
-    const r = 17 + i;
+  for (let i = 0; i < slotCount; i++) {
+    const r = PRICE_CALC_FIRST_ROW + i;
+    const piR = PI_FIRST_ROW + i;
     const item = includeCurrentData ? job.items[i] : null;
     wsPC.getRow(r).height = 22;
 
-    wsPC.getCell(r, 2).value = { formula: `IF('PROFORMA INVOICE'!B${r - 4}="","",'PROFORMA INVOICE'!B${r - 4})` };
-    wsPC.getCell(r, 3).value = { formula: `IF('PROFORMA INVOICE'!D${r - 4}="","",'PROFORMA INVOICE'!D${r - 4})` };
-    wsPC.getCell(r, 4).value = { formula: `IF('PROFORMA INVOICE'!F${r - 4}="","",'PROFORMA INVOICE'!F${r - 4})` };
+    wsPC.getCell(r, 2).value = { formula: `IF('PROFORMA INVOICE'!B${piR}="","",'PROFORMA INVOICE'!B${piR})` };
+    wsPC.getCell(r, 3).value = { formula: `IF('PROFORMA INVOICE'!D${piR}="","",'PROFORMA INVOICE'!D${piR})` };
+    wsPC.getCell(r, 4).value = { formula: `IF('PROFORMA INVOICE'!F${piR}="","",'PROFORMA INVOICE'!F${piR})` };
     wsPC.getCell(r, 5).value = item && item.supplierUnitCost !== null ? item.supplierUnitCost : null;
     wsPC.getCell(r, 6).value = { formula: `IF(OR(D${r}="",E${r}=""),"",D${r}*E${r})` };
     wsPC.getCell(r, 7).value = item && item.boxes !== null ? item.boxes : null;
@@ -1222,22 +1371,25 @@ export async function exportJobTemplateXlsx(
     wsPC.getCell(r, 11).numFmt = '0.0000';
   }
 
-  // Freight Summary Block on PRICE CALC rows 38-41 (R41 feeds PI!H40)
-  wsPC.mergeCells('B37:E37');
-  wsPC.getCell('B37').value = 'TOTALS';
-  wsPC.getCell('B37').font = { name: fontName, size: 9, bold: true };
-  wsPC.getCell('B37').alignment = { horizontal: 'right', vertical: 'middle' };
-  wsPC.getCell('F37').value = { formula: 'SUM(F17:F36)' };
-  wsPC.getCell('F37').numFmt = '#,##0.00';
-  wsPC.getCell('K37').value = { formula: 'SUM(K17:K36)' };
-  wsPC.getCell('K37').numFmt = '0.0000';
-  wsPC.getCell('M37').value = { formula: 'SUM(M17:M36)' };
-  wsPC.getCell('M37').numFmt = '#,##0.00';
+  // Dynamic Freight Summary Block on PRICE CALC below item rows
+  const pcLastItemRow = PRICE_CALC_FIRST_ROW + slotCount - 1;
+  wsPC.mergeCells(`B${pcTotalsRow}:E${pcTotalsRow}`);
+  wsPC.getCell(`B${pcTotalsRow}`).value = 'TOTALS';
+  wsPC.getCell(`B${pcTotalsRow}`).font = { name: fontName, size: 9, bold: true };
+  wsPC.getCell(`B${pcTotalsRow}`).alignment = { horizontal: 'right', vertical: 'middle' };
+  wsPC.getCell(`F${pcTotalsRow}`).value = { formula: `SUM(F${PRICE_CALC_FIRST_ROW}:F${pcLastItemRow})` };
+  wsPC.getCell(`F${pcTotalsRow}`).numFmt = '#,##0.00';
+  wsPC.getCell(`K${pcTotalsRow}`).value = { formula: `SUM(K${PRICE_CALC_FIRST_ROW}:K${pcLastItemRow})` };
+  wsPC.getCell(`K${pcTotalsRow}`).numFmt = '0.0000';
+  wsPC.getCell(`M${pcTotalsRow}`).value = { formula: `SUM(M${PRICE_CALC_FIRST_ROW}:M${pcLastItemRow})` };
+  wsPC.getCell(`M${pcTotalsRow}`).numFmt = '#,##0.00';
 
   // Freight inputs (rows 5-8): air or sea, freight markup (own cell) and loading charge; sea containers in G5:L8
   const freightIsSea = includeCurrentData && job.freight.mode === 'sea';
   const freightMkp = includeCurrentData ? job.freight.freightMarkupPct ?? job.freight.selectedMarkupPct : 0.2;
   const loadingPctX = includeCurrentData ? job.freight.loadingChargePct ?? 0.05 : 0.05;
+  const inlandOnX = includeCurrentData && job.freight.includeInlandTransport === true;
+  const inlandCostX = includeCurrentData ? job.freight.inlandTransportCost ?? 0 : 0;
   const counts = includeCurrentData ? job.freight.containers ?? { c20: 0, c40: 0, c40hc: 0 } : { c20: 0, c40: 0, c40hc: 0 };
   const cRates = includeCurrentData ? job.freight.containerRates ?? { c20: 0, c40: 0, c40hc: 0 } : { c20: 0, c40: 0, c40hc: 0 };
   const inputStyle = (cell: ExcelJS.Cell) => {
@@ -1257,11 +1409,20 @@ export async function exportJobTemplateXlsx(
   wsPC.getCell('E6').numFmt = '0.##%';
   inputStyle(wsPC.getCell('E6'));
   wsPC.mergeCells('B7:D7');
-  wsPC.getCell('B7').value = 'LOADING CHARGE % (sea only):';
+  wsPC.getCell('B7').value = 'LOADING CHARGE % (air & sea):';
   wsPC.getCell('B7').font = { name: 'Calibri', size: 9, bold: true };
   wsPC.getCell('E7').value = loadingPctX;
   wsPC.getCell('E7').numFmt = '0.##%';
   inputStyle(wsPC.getCell('E7'));
+  wsPC.mergeCells('B8:D8');
+  wsPC.getCell('B8').value = 'INLAND TRANSPORT (ON/OFF & COST):';
+  wsPC.getCell('B8').font = { name: 'Calibri', size: 9, bold: true };
+  wsPC.getCell('E8').value = inlandOnX ? 'ON' : 'OFF';
+  inputStyle(wsPC.getCell('E8'));
+  wsPC.getCell('E8').dataValidation = { type: 'list', allowBlank: false, formulae: ['"ON,OFF"'] };
+  wsPC.getCell('F8').value = inlandCostX;
+  wsPC.getCell('F8').numFmt = '#,##0.00';
+  inputStyle(wsPC.getCell('F8'));
   wsPC.mergeCells('G5:I5');
   wsPC.getRow(5).height = 30;
   ['G5', 'J5', 'K5', 'L5'].forEach((ref, i) => {
@@ -1287,40 +1448,47 @@ export async function exportJobTemplateXlsx(
     wsPC.getCell(`L${r}`).numFmt = '#,##0.00';
   });
 
-  // Customer freight = (base + doc charge [+ loading for sea]) x (1 + freight markup E6). R41 feeds PROFORMA INVOICE!H39.
   const freightRows: [number, string, string][] = [
-    [38, '="Base freight · "&IF($E$5="SEA","SEA: container total","AIR: greater of CBM or KG charge")', 'IF($E$5="SEA",SUM($L$6:$L$8),MAX(K37*I3,M37*L3))'],
-    [39, 'Documentation Charge (O3 %)', 'R38*O3'],
-    [40, 'Freight + Doc + Loading (sea) Subtotal', 'R38+R39+IF($E$5="SEA",R38*$E$7,0)'],
-    [41, 'Customer Freight (With Freight Markup E6)', 'ROUND(R40*(1+$E$6),2)'],
+    [
+      pcBaseFreightRow,
+      '="Base freight · "&IF($E$5="SEA","SEA: container total","AIR: greater of CBM or KG charge")',
+      `IF($E$5="SEA",SUM($L$6:$L$8),MAX(K${pcTotalsRow}*I3,M${pcTotalsRow}*L3))`,
+    ],
+    [pcDocChargeRow, 'Documentation Charge (O3 %)', `R${pcBaseFreightRow}*O3`],
+    [pcInlandRow, 'Inland Transport (E8: ON/OFF, F8 Cost)', 'IF($E$8="ON",$F$8,0)'],
+    [
+      pcSubFreightRow,
+      'Freight + Doc + Loading + Inland Subtotal',
+      `R${pcBaseFreightRow}+R${pcDocChargeRow}+(R${pcBaseFreightRow}*$E$7)+R${pcInlandRow}`,
+    ],
+    [pcCustomerFreightRow, 'Customer Freight (With Freight Markup E6)', `ROUND(R${pcSubFreightRow}*(1+$E$6),2)`],
   ];
   freightRows.forEach(([r, lbl, formula]) => {
     wsPC.getRow(r).height = 22;
     wsPC.mergeCells(r, 14, r, 17);
-    // Row 38 names the freight method selected in E5 (AIR or SEA), not both
     wsPC.getCell(r, 14).value = lbl.startsWith('=') ? { formula: lbl.slice(1) } : lbl;
     wsPC.getCell(r, 14).alignment = { horizontal: 'right', vertical: 'middle' };
-    wsPC.getCell(r, 14).font = { name: fontName, size: 9, bold: r === 41 };
+    wsPC.getCell(r, 14).font = { name: fontName, size: 9, bold: r === pcCustomerFreightRow };
     wsPC.getCell(r, 18).value = { formula };
     wsPC.getCell(r, 18).numFmt = '#,##0.00';
-    wsPC.getCell(r, 18).font = { name: fontName, size: 10, bold: r === 41, color: { argb: theme.excel.strongBorderColor } };
-    if (r === 41) {
+    wsPC.getCell(r, 18).font = { name: fontName, size: 10, bold: r === pcCustomerFreightRow, color: { argb: theme.excel.strongBorderColor } };
+    if (r === pcCustomerFreightRow) {
       wsPC.getCell(r, 18).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: theme.excel.totalFill } };
     }
   });
 
-  // Append any custom columns dynamically to PI (after Total Price so core cols B..H + L5 + PRICE CALC stay 100% intact)
+  // Append any custom columns dynamically to PI (Col N onwards)
   const templateCustomCols = includeCurrentData ? job.customColumns || [] : [];
   if (templateCustomCols.length > 0) {
     templateCustomCols.forEach((cc, cIdx) => {
-      const colNum = 14 + cIdx; // Col N onwards on PI (right of K:L controls)
+      const colNum = 14 + cIdx;
       wsPI.getColumn(colNum).width = 16;
       const hdr = wsPI.getCell(PI_HEADER_ROW, colNum);
       hdr.value = cc.label;
       hdr.font = { name: fontName, size: 10, bold: true, color: { argb: theme.excel.headerFont } };
       hdr.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: theme.excel.accentFill } };
       hdr.alignment = { vertical: 'middle', horizontal: 'left' };
-      for (let i = 0; i < PI_SLOTS; i++) {
+      for (let i = 0; i < slotCount; i++) {
         const r = PI_FIRST_ROW + i;
         const val = job.items[i]?.customFields?.[cc.id] || '';
         const cell = wsPI.getCell(r, colNum);
@@ -1339,30 +1507,31 @@ export async function exportJobTemplateXlsx(
   });
 
   // --- SHEETS 4..8: QUOTATION, SUPPLIER PO, PACKING LIST, DELIVERY NOTE, COMMERCIAL INVOICE ---
+  const plHeaderRowNum = TRADE_HEADER_ROW;
+  const plFirstRowNum = TRADE_FIRST_ROW;
   const downstreamDocs: DocPrefix[] = ['QT', 'PO', 'PL', 'DN', 'CI'];
   for (const prefix of downstreamDocs) {
     if (prefix !== 'PL') {
-      // QT, PO, DN and CI match the A4 preview layout; their cells are formulas into PROFORMA INVOICE / PRICE CALC
       const issuedRec = job.issuedDocs[prefix];
-      const ws = addTradeWorksheet(wb, prefix, includeCurrentData && (job.customColumns || []).length > 0, true);
+      const ws = addTradeWorksheet(wb, prefix, includeCurrentData && (job.customColumns || []).length > 0);
       renderTradeSheet(wb, ws, job, prefix, theme, company, {
         mode: 'live',
         includeCurrentData,
         docNumber: includeCurrentData && issuedRec && !issuedRec.isVoided ? issuedRec.docNumber : '',
+        slotCount,
+        piFirstRow: PI_FIRST_ROW,
+        piTotalRow,
+        plHeaderRow: plHeaderRowNum,
+        plFirstRow: plFirstRowNum,
         piCustomLetter: customPiColLetter,
       });
       continue;
     }
     const meta = DOC_META[prefix];
-    const isLogistics = prefix === 'PL' || prefix === 'DN';
-    const extraCount = templateCustomCols.length;
-    const ws = wb.addWorksheet(meta.sheetName, {
-      views: [{ showGridLines: false }],
-      pageSetup: { paperSize: 9, orientation: isLogistics || extraCount > 0 ? 'landscape' : 'portrait', fitToPage: true, fitToWidth: 1, fitToHeight: 1 },
-    });
-
+    const ws = addTradeWorksheet(wb, prefix, includeCurrentData && (job.customColumns || []).length > 0);
     ws.pageSetup.margins = PRINT_MARGINS;
-    ws.pageSetup.printTitlesRow = '16:16';
+    ws.pageSetup.printTitlesRow = `${plHeaderRowNum}:${plHeaderRowNum}`;
+
     interface DsColSpec {
       key: string;
       header: string;
@@ -1385,24 +1554,17 @@ export async function exportJobTemplateXlsx(
     const dsSpecs: DsColSpec[] = [
       { key: 'no', header: 'No.', width: 13, align: 'center' },
       ...dsCustom('after_no'),
-      { key: 'requested', header: 'Requested Description', width: isLogistics ? 26 : 28, align: 'left' },
+      { key: 'requested', header: 'Requested Description', width: 26, align: 'left' },
       ...dsCustom('after_requested'),
-      { key: 'offered', header: 'Offered Description', width: isLogistics ? 30 : 32, align: 'left' },
+      { key: 'offered', header: 'Offered Description', width: 30, align: 'left' },
       ...dsCustom('after_offered'),
-      { key: 'uom', header: 'UoM', width: isLogistics ? 8 : 9, align: 'center' },
-      { key: 'qty', header: 'Qty', width: isLogistics ? 8 : 9, align: 'right' },
+      { key: 'uom', header: 'UoM', width: 8, align: 'center' },
+      { key: 'qty', header: 'Qty', width: 8, align: 'right' },
       ...dsCustom('after_qty'),
-      ...(isLogistics
-        ? ([
-            { key: 'packages', header: 'Packages (boxes · L×W×H cm)', width: 24, align: 'center' },
-            { key: 'carton', header: 'Carton No.', width: 15, align: 'center', isInput: true },
-            { key: 'netWt', header: 'Net Wt (KG)', width: 14, align: 'right', isInput: true, numFmt: '#,##0.00' },
-            { key: 'grossWt', header: 'Gross Wt (KG)', width: 14, align: 'right', isInput: true, numFmt: '#,##0.00' },
-          ] as DsColSpec[])
-        : ([
-            { key: 'price', header: 'Unit Price', width: 15, align: 'right', numFmt: '#,##0.00' },
-            { key: 'total', header: 'Total Price', width: 16, align: 'right', numFmt: '#,##0.00' },
-          ] as DsColSpec[])),
+      { key: 'packages', header: 'Packages (boxes · L×W×H cm)', width: 24, align: 'center' },
+      { key: 'carton', header: 'Carton No.', width: 15, align: 'center', isInput: true },
+      { key: 'netWt', header: 'Net Wt (KG)', width: 14, align: 'right', isInput: true, numFmt: '#,##0.00' },
+      { key: 'grossWt', header: 'Gross Wt (KG)', width: 14, align: 'right', isInput: true, numFmt: '#,##0.00' },
       ...dsCustom('end'),
     ];
 
@@ -1414,32 +1576,25 @@ export async function exportJobTemplateXlsx(
         : '';
     styleBannerHeader(wb, ws, theme, company, meta.title, docNo, dsSpecs.length);
 
-    // Metadata block rows 5-9, as on the other trade documents. Rows 10-15 are spacing; the table stays on row 16.
+    const plCtx: TradeCtx = { ws, theme, fontName, lastCol: dsSpecs.length + 1 };
     writeTradeMetaBlock(
-      { ws, theme, fontName, lastCol: dsSpecs.length + 1 },
-      tradeMetaPairs(job, company, prefix, getResolvedEndUser(job) || '—', job.issuedDocs[prefix], calculateJob(job), includeCurrentData)
+      plCtx,
+      tradeMetaPairs(job, company, prefix, getResolvedEndUser(job) || '—', job.issuedDocs[prefix], docNo, includeCurrentData)
     );
-    for (let r = 10; r <= 15; r++) ws.getRow(r).height = 6;
 
-    const dsColNum = (key: string) => dsSpecs.findIndex((s) => s.key === key) + 2;
-    const qtyCol = dsColNum('qty');
-    const priceCol = dsColNum('price');
-    const totalCol = dsColNum('total');
-    const qtyLet = colToLetter(qtyCol);
-    const priceLet = priceCol >= 2 ? colToLetter(priceCol) : '';
-    const totalLet = totalCol >= 2 ? colToLetter(totalCol) : '';
-
-    ws.getRow(16).height = 25;
+    ws.getRow(plHeaderRowNum).height = 25;
     dsSpecs.forEach((spec, i) => {
-      const cell = ws.getCell(16, i + 2);
+      const cell = ws.getCell(plHeaderRowNum, i + 2);
       cell.value = spec.header;
       cell.font = { name: fontName, size: 10, bold: true, color: { argb: theme.excel.headerFont } };
       cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: theme.excel.headerFill } };
       cell.alignment = { vertical: 'middle', horizontal: spec.align, wrapText: true };
     });
 
-    for (let i = 0; i < 20; i++) {
-      const r = 17 + i;
+    for (let i = 0; i < slotCount; i++) {
+      const r = plFirstRowNum + i;
+      const piR = PI_FIRST_ROW + i;
+      const pcR = PRICE_CALC_FIRST_ROW + i;
       const item = includeCurrentData ? job.items[i] : null;
       ws.getRow(r).height = 22;
 
@@ -1447,33 +1602,27 @@ export async function exportJobTemplateXlsx(
         const c = idx + 2;
         const cell = ws.getCell(r, c);
         if (spec.key === 'no') {
-          cell.value = { formula: `IF('PROFORMA INVOICE'!B${r - 4}="","",'PROFORMA INVOICE'!B${r - 4})` };
+          cell.value = { formula: `IF('PROFORMA INVOICE'!B${piR}="","",'PROFORMA INVOICE'!B${piR})` };
         } else if (spec.piCustomLetter) {
           cell.value = {
-            formula: `IF('PROFORMA INVOICE'!${spec.piCustomLetter}${r - 4}="","",'PROFORMA INVOICE'!${spec.piCustomLetter}${r - 4})`,
+            formula: `IF('PROFORMA INVOICE'!${spec.piCustomLetter}${piR}="","",'PROFORMA INVOICE'!${spec.piCustomLetter}${piR})`,
           };
         } else if (spec.key === 'requested') {
-          cell.value = { formula: `IF('PROFORMA INVOICE'!C${r - 4}="","",'PROFORMA INVOICE'!C${r - 4})` };
+          cell.value = { formula: `IF('PROFORMA INVOICE'!C${piR}="","",'PROFORMA INVOICE'!C${piR})` };
         } else if (spec.key === 'offered') {
-          cell.value = { formula: `IF('PROFORMA INVOICE'!D${r - 4}="","",'PROFORMA INVOICE'!D${r - 4})` };
+          cell.value = { formula: `IF('PROFORMA INVOICE'!D${piR}="","",'PROFORMA INVOICE'!D${piR})` };
         } else if (spec.key === 'uom') {
-          cell.value = { formula: `IF('PROFORMA INVOICE'!E${r - 4}="","",'PROFORMA INVOICE'!E${r - 4})` };
+          cell.value = { formula: `IF('PROFORMA INVOICE'!E${piR}="","",'PROFORMA INVOICE'!E${piR})` };
         } else if (spec.key === 'qty') {
-          cell.value = { formula: `IF('PROFORMA INVOICE'!F${r - 4}="","",'PROFORMA INVOICE'!F${r - 4})` };
+          cell.value = { formula: `IF('PROFORMA INVOICE'!F${piR}="","",'PROFORMA INVOICE'!F${piR})` };
         } else if (spec.key === 'packages') {
-          // Linked to PRICE CALC: boxes (G) and L x W x H (H, I, J) entered there
-          const pc = r;
-          cell.value = { formula: `IF('PRICE CALC'!G${pc}="","",'PRICE CALC'!G${pc}&" pkg"&IF('PRICE CALC'!H${pc}="",""," · "&'PRICE CALC'!H${pc}&"×"&'PRICE CALC'!I${pc}&"×"&'PRICE CALC'!J${pc}))` };
+          cell.value = { formula: `IF('PRICE CALC'!G${pcR}="","",'PRICE CALC'!G${pcR}&" pkg"&IF('PRICE CALC'!H${pcR}="",""," · "&'PRICE CALC'!H${pcR}&"×"&'PRICE CALC'!I${pcR}&"×"&'PRICE CALC'!J${pcR}))` };
         } else if (spec.key === 'carton') {
           cell.value = item ? item.cartonNo : '';
         } else if (spec.key === 'netWt') {
           cell.value = item && item.netWtKg !== null ? item.netWtKg : null;
         } else if (spec.key === 'grossWt') {
           cell.value = item && item.grossWtKg !== null ? item.grossWtKg : null;
-        } else if (spec.key === 'price') {
-          cell.value = { formula: `IF('PROFORMA INVOICE'!G${r - 4}="","",'PROFORMA INVOICE'!G${r - 4})` };
-        } else if (spec.key === 'total') {
-          cell.value = { formula: `IF(OR(${qtyLet}${r}="",${priceLet}${r}=""),"",${qtyLet}${r}*${priceLet}${r})` };
         }
 
         if (spec.numFmt) cell.numFmt = spec.numFmt;
@@ -1488,24 +1637,28 @@ export async function exportJobTemplateXlsx(
       });
     }
 
-    // Totals row under the items: quantity, cartons, net and gross weight
     const plCalc = calculateJob(job);
+    const plUniqueDims = Array.from(
+      new Set(plCalc.rows.filter((r) => !r.isEmpty).map((r) => (r.boxDims || '').trim()).filter(Boolean))
+    ).join('; ');
     const plColOf = (key: string) => dsSpecs.findIndex((x) => x.key === key) + 2;
     const plSum = (key: string): ExcelJS.CellValue => {
       const col = plColOf(key);
-      return col >= 2 ? { formula: `SUM(${colToLetter(col)}17:${colToLetter(col)}36)` } : '';
+      return col >= 2 ? { formula: `SUM(${colToLetter(col)}${plFirstRowNum}:${colToLetter(col)}${plFirstRowNum + slotCount - 1})` } : '';
     };
-    writeLogisticsTotals(
-      { ws, theme, fontName, lastCol: dsSpecs.length + 1 },
-      37,
+    const plFooterCursor = writeLogisticsTotals(
+      plCtx,
+      plFirstRowNum + slotCount + 1,
       { qty: plColOf('qty'), carton: plColOf('carton'), netWt: plColOf('netWt'), grossWt: plColOf('grossWt') },
       {
         qty: plSum('qty'),
         cartons: includeCurrentData ? `${plCalc.totalBoxes} CTNS` : '',
         net: plSum('netWt'),
         gross: plSum('grossWt'),
+        dimensions: includeCurrentData ? plUniqueDims : '',
       }
     );
+    writeTradeFooter(plCtx, plFooterCursor, job, company, prefix, includeCurrentData);
   }
 
   // --- SHEET 9: CONTROLS (End Users + Server Paths + Lossless Job Metadata & Custom Column Layout) ---
@@ -1944,12 +2097,26 @@ export async function importWorkbookFromXlsx(
     }
   }
 
+  const ensureItemSlot = (idx: number) => {
+    while (job.items.length <= idx) {
+      job.items.push(createBlankItemRow(17 + job.items.length));
+    }
+  };
+
   if (wsPI) {
-    // Three proforma layouts: legacy (TO: in B8, items from row 17), values-only export (headers on row 11)
-    // and the current layout (headers on row 12, items from row 13). Detected from the sheet itself.
+    // Detect PROFORMA INVOICE header row dynamically across legacy (16), v2 values (11), v2 live (12), and v3 layout (9)
+    let detectedHeaderRow = PI_HEADER_ROW;
+    for (let r = 8; r <= 18; r++) {
+      const c2 = cellToString(wsPI.getCell(r, 2).value).toLowerCase();
+      const c3 = cellToString(wsPI.getCell(r, 3).value).toLowerCase();
+      if (c2 === 'no.' || c3.includes('requested description')) {
+        detectedHeaderRow = r;
+        break;
+      }
+    }
     const piLegacy = cellToString(wsPI.getCell('B8').value) === 'TO:';
-    const piValuesLayout = !piLegacy && cellToString(wsPI.getCell(11, 2).value) === 'No.';
-    const piHeaderRow = piLegacy ? 16 : piValuesLayout ? 11 : PI_HEADER_ROW;
+    const piValuesLayout = !piLegacy && cellToString(wsPI.getCell(detectedHeaderRow, 5).value).toLowerCase() !== 'uom' && detectedHeaderRow === 11;
+    const piHeaderRow = piLegacy ? 16 : detectedHeaderRow;
     const piItemStart = piHeaderRow + 1;
     const toVal = cellToString(wsPI.getCell(piLegacy ? 'C8' : 'D5').value);
     if (toVal) {
@@ -1961,15 +2128,15 @@ export async function importWorkbookFromXlsx(
       }
     }
     const customName = cellToString(wsPI.getCell(piLegacy ? 'C9' : 'D6').value);
-    if (customName && job.controls.endUserSelect === 'OTHER') {
+    if (customName && job.controls.endUserSelect === 'OTHER' && detectedHeaderRow >= 11) {
       job.controls.customEndUser = customName;
     }
     const rfqVal = cellToString(wsPI.getCell(piLegacy ? 'C10' : 'G6').value);
-    if (rfqVal && !job.controls.rfqRef) job.controls.rfqRef = rfqVal;
+    if (rfqVal && !piLegacy && cellToString(wsPI.getCell('E6').value).toLowerCase().includes('rfq') && !job.controls.rfqRef) {
+      job.controls.rfqRef = rfqVal;
+    }
     const poVal = cellToString(wsPI.getCell(piLegacy ? 'C11' : 'G7').value);
     if (!piLegacy) {
-      // Current layout: metadata inputs are labelled cells on rows 5-10 (label in B or E, value in D or G).
-      // The proforma is the input form, so these values take effect when non-empty.
       for (let r = 5; r <= 10; r++) {
         const pairs: [string, ExcelJS.CellValue][] = [
           [cellToString(wsPI.getCell(r, 2).value), wsPI.getCell(r, 4).value],
@@ -1977,7 +2144,7 @@ export async function importWorkbookFromXlsx(
         ];
         for (const [rawLabel, value] of pairs) {
           const text = cellToString(value);
-          if (!text) continue;
+          if (!text || text === '—' || text.startsWith('PENDING')) continue;
           switch (rawLabel.trim().toLowerCase()) {
             case 'custom name':
               if (job.controls.endUserSelect === 'OTHER') job.controls.customEndUser = text;
@@ -2009,15 +2176,18 @@ export async function importWorkbookFromXlsx(
             case 'customer po ref':
               job.controls.customerPoRef = text;
               break;
+            case 'reference':
+              if (!job.controls.rfqRef) job.controls.rfqRef = text;
+              break;
             default:
               break;
           }
         }
       }
     }
-    if (poVal && !job.controls.customerPoRef) job.controls.customerPoRef = poVal;
+    if (poVal && piLegacy && !job.controls.customerPoRef) job.controls.customerPoRef = poVal;
 
-    // Read K3:L7 controls dynamically by label (handles both current VAT-free PI and legacy v1 PI!L5 VAT)
+    // Read K3:L7 controls dynamically by label (handles legacy PI!L5 VAT)
     for (let r = 3; r <= 7; r++) {
       const lbl = cellToString(wsPI.getCell(r, 11).value).toLowerCase();
       const valCell = wsPI.getCell(r, 12).value;
@@ -2045,62 +2215,63 @@ export async function importWorkbookFromXlsx(
       }
     }
 
-    // Parse the item rows (standard template: rows 17-36 legacy, 13-32 current; values export uses the fallback below)
-    let foundRows = 0;
-    for (let i = 0; i < 20 && !piValuesLayout; i++) {
-      const r = piItemStart + i;
-      const reqDesc = cellToString(wsPI.getCell(r, 3).value);
-      const offDesc = cellToString(wsPI.getCell(r, 4).value);
-      const uom = cellToString(wsPI.getCell(r, 5).value);
-      const qty = cellToNumber(wsPI.getCell(r, 6).value);
+    // Parse dynamic unlimited item rows starting at piItemStart until Totals/Terms section
+    let reqCol = 3;
+    let offCol = 4;
+    let uomCol = 5;
+    let qtyCol = 6;
+    const totalCols = Math.min(20, wsPI.columnCount || 15);
+    for (let c = 2; c <= totalCols; c++) {
+      const h = cellToString(wsPI.getCell(piHeaderRow, c).value).toLowerCase();
+      if (h.includes('requested')) reqCol = c;
+      else if (h.includes('offered')) offCol = c;
+      else if (h === 'uom' || h.includes('unit of')) uomCol = c;
+      else if (h === 'qty' || h.includes('quantity')) qtyCol = c;
+    }
+
+    let itemRowIdx = 0;
+    let lastImportedItemRow = piItemStart;
+    for (let r = piItemStart; r <= Math.max(piItemStart + 25, wsPI.rowCount || piItemStart + 25); r++) {
+      const colB = cellToString(wsPI.getCell(r, 2).value).toUpperCase();
+      const colE = cellToString(wsPI.getCell(r, 5).value).toUpperCase();
+      if (
+        colB.includes('GOODS SUBTOTAL') ||
+        colB.includes('GRAND TOTAL') ||
+        colB.includes('TERMS OF SALE') ||
+        colB.includes('BANK DETAILS') ||
+        colE.includes('GOODS SUBTOTAL') ||
+        colE.includes('GRAND TOTAL')
+      ) {
+        lastImportedItemRow = r - 1;
+        break;
+      }
+      const reqDesc = cellToString(wsPI.getCell(r, reqCol).value);
+      const offDesc = cellToString(wsPI.getCell(r, offCol).value);
+      const uom = cellToString(wsPI.getCell(r, uomCol).value);
+      const qty = cellToNumber(wsPI.getCell(r, qtyCol).value);
 
       if (reqDesc || offDesc || qty !== null) {
-        foundRows += 1;
-        job.items[i] = {
-          ...job.items[i],
+        ensureItemSlot(itemRowIdx);
+        job.items[itemRowIdx] = {
+          ...job.items[itemRowIdx],
           requestedDescription: reqDesc,
           offeredDescription: offDesc || reqDesc,
           uom: uom || 'PCS',
           qty,
         };
       }
+      itemRowIdx += 1;
+      lastImportedItemRow = r;
     }
 
-    // Fallback: if workbook is an issued values-only export (headers on row 11, items start at row 12)
-    if (foundRows === 0) {
-      let reqCol = 3;
-      let offCol = 4;
-      let uomCol = 5;
-      let qtyCol = 6;
-      let priceCol = 7;
-      const totalCols = Math.min(20, wsPI.columnCount || 15);
-      for (let c = 2; c <= totalCols; c++) {
-        const h = cellToString(wsPI.getCell(11, c).value).toLowerCase();
-        if (h.includes('requested')) reqCol = c;
-        else if (h.includes('offered')) offCol = c;
-        else if (h === 'uom' || h.includes('unit of')) uomCol = c;
-        else if (h === 'qty' || h.includes('quantity')) qtyCol = c;
-        else if (h.includes('unit price') || h.includes('unit cost')) priceCol = c;
-      }
-
-      for (let i = 0; i < 20; i++) {
-        const r = 12 + i;
-        const reqDesc = cellToString(wsPI.getCell(r, reqCol).value);
-        const offDesc = cellToString(wsPI.getCell(r, offCol).value);
-        const uom = cellToString(wsPI.getCell(r, uomCol).value);
-        const qty = cellToNumber(wsPI.getCell(r, qtyCol).value);
-        if ((reqDesc || offDesc) && qty !== null && qty > 0) {
-          foundRows += 1;
-          job.items[i] = {
-            ...job.items[i],
-            requestedDescription: reqDesc,
-            offeredDescription: offDesc || reqDesc,
-            uom: uom || 'PCS',
-            qty,
-            supplierUnitCost: null, // sale price includes markup/VAT; cost is not recoverable from it
-          };
-        }
-      }
+    // Scan relocated TERMS OF SALE / footer rows if Controls wasn't populated
+    for (let r = lastImportedItemRow + 1; r <= (wsPI.rowCount || 0); r++) {
+      const lbl = cellToString(wsPI.getCell(r, 2).value).trim().toLowerCase();
+      const val = cellToString(wsPI.getCell(r, 4).value);
+      if (!val || val === '—') continue;
+      if (lbl === 'payment' && !job.controls.paymentTerms) job.controls.paymentTerms = val;
+      else if (lbl === 'delivery' && !job.controls.deliveryLeadTime) job.controls.deliveryLeadTime = val;
+      else if (lbl.includes('rfq') && !job.controls.rfqRef) job.controls.rfqRef = val;
     }
 
     // Read any custom columns stored in Col N+ (colNum 14..17) on template PI, restoring exact positions from CONTROLS
@@ -2113,9 +2284,11 @@ export async function importWorkbookFromXlsx(
           savedMeta?.id || `col_${hdr.toLowerCase().replace(/[^a-z0-9]+/g, '_')}_${cNum}`;
         const position: CustomColumnPosition = savedMeta?.position || 'after_no';
         importedCustomCols.push({ id, label: hdr, position });
-        for (let i = 0; i < 20; i++) {
+        const maxCustomRows = Math.max(20, itemRowIdx);
+        for (let i = 0; i < maxCustomRows; i++) {
           const val = cellToString(wsPI.getCell(piItemStart + i, cNum).value);
           if (val) {
+            ensureItemSlot(i);
             job.items[i] = {
               ...job.items[i],
               customFields: { ...(job.items[i].customFields || {}), [id]: val },
@@ -2134,7 +2307,6 @@ export async function importWorkbookFromXlsx(
     if (e3 !== null && e3 >= 0 && e3 <= 5) {
       job.freight.selectedMarkupPct = e3;
     }
-    // Freight method and freight-only settings (written by the exporter on PRICE CALC rows 5-8)
     const freightMode = cellToString(wsPC.getCell('E5').value).toUpperCase();
     if (freightMode === 'SEA' || freightMode === 'AIR') {
       job.freight.mode = freightMode === 'SEA' ? 'sea' : 'air';
@@ -2143,6 +2315,14 @@ export async function importWorkbookFromXlsx(
     if (freightMkp !== null && freightMkp >= 0 && freightMkp <= 5) job.freight.freightMarkupPct = freightMkp;
     const loadingPct = cellToNumber(wsPC.getCell('E7').value);
     if (loadingPct !== null && loadingPct >= 0 && loadingPct <= 1) job.freight.loadingChargePct = loadingPct;
+    const inlandToggle = cellToString(wsPC.getCell('E8').value).toUpperCase();
+    if (inlandToggle === 'ON' || inlandToggle === 'OFF') {
+      job.freight.includeInlandTransport = inlandToggle === 'ON';
+    }
+    const inlandCost = cellToNumber(wsPC.getCell('F8').value);
+    if (inlandCost !== null && inlandCost >= 0) {
+      job.freight.inlandTransportCost = inlandCost;
+    }
     const containerKeys = [
       { key: 'c20', row: 6 },
       { key: 'c40', row: 7 },
@@ -2156,7 +2336,6 @@ export async function importWorkbookFromXlsx(
     }
     job.freight.containers = counts;
     job.freight.containerRates = rates;
-    // Read internal VAT from PRICE CALC!E4 (if present)
     const e4 = cellToNumber(wsPC.getCell('E4').value);
     if (e4 !== null && e4 >= 0 && e4 <= 1) {
       if (e4 > 0) {
@@ -2174,8 +2353,10 @@ export async function importWorkbookFromXlsx(
     const docPct = cellToNumber(wsPC.getCell('O3').value);
     if (docPct !== null && docPct >= 0 && docPct <= 1) job.freight.docChargePct = docPct;
 
-    for (let i = 0; i < 20; i++) {
+    const pcMaxRows = Math.max(20, (wsPC.rowCount || 37) - 16);
+    for (let i = 0; i < pcMaxRows; i++) {
       const r = 17 + i;
+      if (cellToString(wsPC.getCell(r, 2).value).toUpperCase() === 'TOTALS') break;
       const cost = cellToNumber(wsPC.getCell(r, 5).value);
       const boxes = cellToNumber(wsPC.getCell(r, 7).value);
       const l = cellToNumber(wsPC.getCell(r, 8).value);
@@ -2191,30 +2372,44 @@ export async function importWorkbookFromXlsx(
       if (h !== null && h >= 0) updates.boxHeightCm = h;
       if (kg !== null && kg >= 0) updates.kgPerBox = kg;
       if (Object.keys(updates).length > 0) {
+        ensureItemSlot(i);
         job.items[i] = { ...job.items[i], ...updates };
       }
     }
   }
 
   if (wsPL) {
-    // Locate Carton No., Net Wt, Gross Wt dynamically by Row 16 headers (resilient to custom column shifts!)
+    // Dynamically locate PL header row (9 in v3, 16 in legacy) & columns
+    let plHeaderRow = 16;
+    const plMaxCols = Math.min(20, wsPL.columnCount || 15);
+    for (let r = 8; r <= 18; r++) {
+      const c2 = cellToString(wsPL.getCell(r, 2).value).toLowerCase();
+      if (c2 === 'no.') {
+        plHeaderRow = r;
+        break;
+      }
+    }
     let cartonCol = 7;
     let netCol = 8;
     let grossCol = 9;
-    const plMaxCols = Math.min(20, wsPL.columnCount || 15);
     for (let c = 2; c <= plMaxCols; c++) {
-      const h = cellToString(wsPL.getCell(16, c).value).toLowerCase();
+      const h = cellToString(wsPL.getCell(plHeaderRow, c).value).toLowerCase();
       if (h.includes('carton')) cartonCol = c;
       else if (h.includes('net wt') || h.includes('net weight')) netCol = c;
       else if (h.includes('gross wt') || h.includes('gross weight')) grossCol = c;
     }
 
-    for (let i = 0; i < 20; i++) {
-      const r = 17 + i;
+    const plFirstItemRow = plHeaderRow + 1;
+    const plMaxRows = Math.max(20, (wsPL.rowCount || plFirstItemRow + 20) - plHeaderRow);
+    for (let i = 0; i < plMaxRows; i++) {
+      const r = plFirstItemRow + i;
+      const colB = cellToString(wsPL.getCell(r, 2).value).toUpperCase();
+      if (colB === 'TOTAL' || colB === 'TOTALS' || colB.includes('SHIPMENT DETAILS')) break;
       const carton = cellToString(wsPL.getCell(r, cartonCol).value);
       const net = cellToNumber(wsPL.getCell(r, netCol).value);
       const gross = cellToNumber(wsPL.getCell(r, grossCol).value);
       if (carton || net !== null || gross !== null) {
+        ensureItemSlot(i);
         job.items[i] = {
           ...job.items[i],
           cartonNo: carton,
@@ -2729,7 +2924,7 @@ export async function exportSupplierRfqXlsx(
     views: [{ showGridLines: false }],
     pageSetup: { paperSize: 9, orientation: 'portrait', fitToPage: true, fitToWidth: 1, fitToHeight: 0, margins: PRINT_MARGINS },
   });
-  ws.pageSetup.printTitlesRow = '11:11';
+  ws.pageSetup.printTitlesRow = '10:10';
   ws.columns = [{ width: 2 }, ...cols.map((c) => ({ width: c.width }))];
   styleBannerHeader(wb, ws, theme, company, 'REQUEST FOR QUOTATION', rfqNumber, cols.length);
   const ctx: TradeCtx = { ws, theme, fontName, lastCol };
@@ -2739,20 +2934,16 @@ export async function exportSupplierRfqXlsx(
     left: [
       ['TO (SUPPLIER)', rfq?.supplierName || '—'],
       ['ATTN / CONTACT', rfq?.supplierContact || '—'],
-      ['ADDRESS', rfq?.supplierAddress || '—'],
-      ['EMAIL', rfq?.supplierEmail || '—'],
-      ['CURRENCY', currency],
+      ['ADDRESS / EMAIL', [rfq?.supplierAddress, rfq?.supplierEmail].filter(Boolean).join(' · ') || '—'],
     ],
     right: [
       ['DATE', today],
       ['RFQ NO.', rfqNumber || '—'],
-      ['QUOTES DUE BY', rfq?.responseDueDate || '—'],
       ['YOUR REFERENCE', job.controls.rfqRef || '—'],
-      ['DESTINATION', `${incoterm} · ${destination}`],
     ],
   });
 
-  const header = ws.getRow(11);
+  const header = ws.getRow(10);
   header.height = 26;
   cols.forEach((c, i) => {
     const cell = header.getCell(i + 2);
@@ -2764,7 +2955,7 @@ export async function exportSupplierRfqXlsx(
   });
 
   items.forEach((it, i) => {
-    const r = ws.getRow(12 + i);
+    const r = ws.getRow(11 + i);
     r.height = 24;
     const values: (string | number | null)[] = [
       i + 1,
@@ -2784,15 +2975,16 @@ export async function exportSupplierRfqXlsx(
     });
   });
 
-  let cursor = 12 + Math.max(items.length, 1) + 1;
+  let cursor = 11 + Math.max(items.length, 1) + 1;
   const endUserLine = rfq?.showEndUser && endUser ? `\nEnd user: ${endUser}` : '';
-  const terms = `Please quote unit price and total in ${currency}, delivered ${incoterm} ${destination}, with lead time, validity and country of origin. Include certificates of analysis or safety data sheets where they apply.${endUserLine}`;
+  const dueLine = rfq?.responseDueDate ? `Quotes due by: ${rfq.responseDueDate}. ` : '';
+  const terms = `${dueLine}Please quote unit price and total in ${currency}, delivered ${incoterm} ${destination}, with lead time, validity and country of origin. Include certificates of analysis or safety data sheets where they apply.${endUserLine}`;
   ws.mergeCells(cursor, 2, cursor, lastCol);
   const termCell = ws.getCell(cursor, 2);
   termCell.value = terms;
   termCell.font = { name: fontName, size: 9, color: { argb: 'FF334155' } };
   termCell.alignment = { wrapText: true, vertical: 'top' };
-  ws.getRow(cursor).height = 30;
+  ws.getRow(cursor).height = 34;
   cursor += 3;
   ws.getCell(cursor, 2).value = `${job.controls.authorizedSignatory || 'Authorized signatory'}: ___________________________`;
   ws.getCell(cursor, 2).font = { name: fontName, size: 9, bold: true, color: { argb: 'FF334155' } };

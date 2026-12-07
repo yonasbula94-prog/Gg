@@ -19,6 +19,7 @@ import {
   IssuedDocRecord,
   JobItemRow,
   JobWorkflowState,
+  LanRegistryConfig,
   ProcurementJob,
   RegistryEntry,
   SupplierQuoteData,
@@ -37,6 +38,8 @@ export const STORAGE_KEYS = {
   ADMIN_PASS: 'gg_fzc_admin_pass_v1',
   DASHBOARD_PREFS: 'gg_fzc_dashboard_prefs_v1',
   AUDIT_LOG: 'gg_fzc_audit_log_v1',
+  STANDALONE_MODE: 'gg_fzc_standalone_mode_v1',
+  LAN_REGISTRY: 'gg_fzc_lan_registry_v1',
 };
 
 export const DEFAULT_ADMIN_PASSWORD = 'GGAdmin2026';
@@ -259,9 +262,9 @@ export function saveThemeCustomization(custom: ThemeCustomization): boolean {
   }
 }
 
-export function createEmptyItems(): JobItemRow[] {
-  return Array.from({ length: 20 }, (_, i) => ({
-    rowNumber: 17 + i,
+export function createBlankItemRow(rowNumber: number): JobItemRow {
+  return {
+    rowNumber,
     requestedDescription: '',
     offeredDescription: '',
     uom: '',
@@ -276,7 +279,11 @@ export function createEmptyItems(): JobItemRow[] {
     cartonNo: '',
     netWtKg: null,
     grossWtKg: null,
-  }));
+  };
+}
+
+export function createEmptyItems(count = 20): JobItemRow[] {
+  return Array.from({ length: Math.max(20, count) }, (_, i) => createBlankItemRow(17 + i));
 }
 
 export function createDefaultSupplierQuote(): SupplierQuoteData {
@@ -364,6 +371,8 @@ export function createBlankJob(name?: string, company?: CompanyProfile): Procure
       ratePerKg: 2.4,
       docChargePct: 0.1,
       selectedMarkupPct: 0.2,
+      includeInlandTransport: false,
+      inlandTransportCost: 0,
     },
     customColumns: [],
     items: createEmptyItems(),
@@ -416,10 +425,11 @@ export function normalizeJob(raw: unknown): ProcurementJob {
     ProcurementJob['freight']
   >;
 
-  const vatRate = safeRate(rawCtrl.vatRate, 0.05, 1);
+  const parsedVatRate = safeRate(rawCtrl.vatRate, 0.05, 1);
   // Backward-compatible: older saved jobs without `includeVat` infer true if vatRate > 0
   const includeVat =
-    typeof rawCtrl.includeVat === 'boolean' ? rawCtrl.includeVat : vatRate > 0;
+    typeof rawCtrl.includeVat === 'boolean' ? rawCtrl.includeVat : parsedVatRate > 0;
+  const vatRate = 0.05;
 
   const customColumns: CustomColumnDef[] = Array.isArray(src.customColumns)
     ? src.customColumns
@@ -447,7 +457,8 @@ export function normalizeJob(raw: unknown): ProcurementJob {
     : undefined;
 
   const rawItems = Array.isArray(src.items) ? src.items : [];
-  const items: JobItemRow[] = Array.from({ length: 20 }, (_, idx) => {
+  const itemCount = Math.max(20, rawItems.length);
+  const items: JobItemRow[] = Array.from({ length: itemCount }, (_, idx) => {
     const it = (rawItems[idx] && typeof rawItems[idx] === 'object'
       ? rawItems[idx]
       : {}) as Partial<JobItemRow>;
@@ -640,6 +651,8 @@ export function normalizeJob(raw: unknown): ProcurementJob {
         rawFreight.freightMarkupPct === undefined
           ? undefined
           : safeRate(rawFreight.freightMarkupPct, fallback.freight.selectedMarkupPct, 5),
+      includeInlandTransport: rawFreight.includeInlandTransport === true,
+      inlandTransportCost: safeNullableNonNeg(rawFreight.inlandTransportCost) ?? 0,
     },
     customColumns,
     columnOrder,
@@ -922,5 +935,50 @@ export function appendAuditLog(entries: AuditEntry[]): boolean {
     return true;
   } catch {
     return false;
+  }
+}
+
+export function loadStandaloneMode(): boolean {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.STANDALONE_MODE);
+    return raw === 'false' ? false : true;
+  } catch {
+    return true;
+  }
+}
+
+export function saveStandaloneMode(standalone: boolean): void {
+  try {
+    localStorage.setItem(STORAGE_KEYS.STANDALONE_MODE, standalone ? 'true' : 'false');
+  } catch {
+    // Ignore storage write errors
+  }
+}
+
+export function loadLanRegistryConfig(): LanRegistryConfig {
+  const defaultUrl =
+    typeof window !== 'undefined' && window.location?.origin && window.location.protocol !== 'file:'
+      ? window.location.origin
+      : 'http://localhost:3000';
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.LAN_REGISTRY);
+    if (!raw) return { enabled: false, serverUrl: defaultUrl, autoSync: true };
+    const parsed = JSON.parse(raw) as Partial<LanRegistryConfig>;
+    return {
+      enabled: Boolean(parsed.enabled),
+      serverUrl: typeof parsed.serverUrl === 'string' && parsed.serverUrl.trim() ? parsed.serverUrl.trim() : defaultUrl,
+      autoSync: parsed.autoSync !== false,
+      lastSyncedAt: typeof parsed.lastSyncedAt === 'string' ? parsed.lastSyncedAt : undefined,
+    };
+  } catch {
+    return { enabled: false, serverUrl: defaultUrl, autoSync: true };
+  }
+}
+
+export function saveLanRegistryConfig(cfg: LanRegistryConfig): void {
+  try {
+    localStorage.setItem(STORAGE_KEYS.LAN_REGISTRY, JSON.stringify(cfg));
+  } catch {
+    // Ignore storage write errors
   }
 }

@@ -35,6 +35,8 @@ export const FreightPanel: React.FC<FreightPanelProps> = ({ freight, calc, curr,
   const markupDisplay = pctValue(calc.freightMarkupPct);
   const docDisplay = pctValue(freight.docChargePct);
   const loadingDisplay = pctValue(freight.loadingChargePct ?? 0.05);
+  const inlandEnabled = freight.includeInlandTransport === true;
+  const inlandCost = freight.inlandTransportCost ?? 0;
 
   return (
     <div className="pt-4 border-t border-slate-100 space-y-4">
@@ -108,12 +110,12 @@ export const FreightPanel: React.FC<FreightPanelProps> = ({ freight, calc, curr,
         </div>
         <div className="space-y-1">
           <label className="block text-xs font-medium text-slate-600">
-            Loading charge % {mode === 'air' ? '(sea only)' : ''}
+            Loading charge %
           </label>
           {numberInput(
             loadingDisplay,
             (raw) => onChange({ loadingChargePct: Math.min(100, Math.max(0, Number(raw) || 0)) / 100 }),
-            disabled || mode === 'air',
+            disabled,
             'Loading charge percent'
           )}
         </div>
@@ -126,6 +128,49 @@ export const FreightPanel: React.FC<FreightPanelProps> = ({ freight, calc, curr,
             'Freight markup percent'
           )}
           <p className="text-[11px] text-slate-500">Separate from the item markup above.</p>
+        </div>
+      </div>
+
+      {/* Optional Inland Transport Cost with On/Off Toggle */}
+      <div className="rounded-lg border border-slate-200 bg-slate-50/40 p-3.5 flex flex-wrap items-center justify-between gap-4">
+        <div className="space-y-0.5">
+          <div className="text-xs font-semibold text-slate-700">Inland transport cost ({curr})</div>
+          <div className="text-[11px] text-slate-500">
+            Optional local trucking / pickup charge added to freight cost before freight markup.
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="inline-flex rounded-lg bg-slate-100 p-1">
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() => onChange({ includeInlandTransport: true })}
+              className={`px-3.5 min-h-[34px] rounded-md text-xs font-semibold cursor-pointer disabled:opacity-50 ${
+                inlandEnabled ? 'text-white shadow-sm' : 'text-slate-600 hover:text-slate-900'
+              }`}
+              style={inlandEnabled ? { backgroundColor: primary } : undefined}
+            >
+              On
+            </button>
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() => onChange({ includeInlandTransport: false })}
+              className={`px-3.5 min-h-[34px] rounded-md text-xs font-semibold cursor-pointer disabled:opacity-50 ${
+                !inlandEnabled ? 'bg-slate-900 text-white shadow-sm' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Off
+            </button>
+          </div>
+          <div className="w-36">
+            {numberInput(
+              inlandCost,
+              (raw) => onChange({ inlandTransportCost: Math.max(0, Number(raw) || 0) }),
+              disabled || !inlandEnabled,
+              `Inland transport cost (${curr})`
+            )}
+          </div>
         </div>
       </div>
 
@@ -152,12 +197,18 @@ export const FreightPanel: React.FC<FreightPanelProps> = ({ freight, calc, curr,
             <span className="font-sans text-slate-600">Documentation ({formatPct(freight.docChargePct)})</span>
             <span>{formatMoney(calc.docChargeAmount, curr)}</span>
           </div>
-          {mode === 'sea' && (
-            <div className="flex justify-between">
-              <span className="font-sans text-slate-600">Loading ({formatPct(freight.loadingChargePct ?? 0.05)})</span>
-              <span>{formatMoney(calc.loadingChargeAmount, curr)}</span>
-            </div>
-          )}
+          <div className="flex justify-between">
+            <span className="font-sans text-slate-600">Loading ({formatPct(freight.loadingChargePct ?? 0.05)})</span>
+            <span>{formatMoney(calc.loadingChargeAmount, curr)}</span>
+          </div>
+          <div className="flex justify-between">
+            <span className="font-sans text-slate-600">
+              Inland transport ({inlandEnabled ? 'On' : 'Off'})
+            </span>
+            <span className={inlandEnabled ? undefined : 'text-slate-400'}>
+              {formatMoney(calc.inlandTransportAmount, curr)}
+            </span>
+          </div>
           <div className="flex justify-between">
             <span className="font-sans text-slate-600">Freight markup ({formatPct(calc.freightMarkupPct)})</span>
             <span>{formatMoney(calc.freightMarkupAmount, curr)}</span>

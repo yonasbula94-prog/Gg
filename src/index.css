@@ -24,22 +24,7 @@
   }
 }
 
-@media print {
-  body * {
-    visibility: hidden;
-  }
-  #rfq-print,
-  #rfq-print * {
-    visibility: visible;
-  }
-  #rfq-print {
-    position: absolute;
-    left: 0;
-    top: 0;
-    width: 100%;
-    border: none;
-  }
-}
+/* Removed global body * visibility:hidden override so .no-print hides chrome cleanly for all trade documents & Supplier RFQ */
 
 .font-mono-tabular {
   font-family: var(--font-mono);
@@ -91,7 +76,21 @@
     display: block !important;
   }
 
-  .a4-sheet {
+  .doc-zoom-stage {
+    zoom: 1 !important;
+    transform: none !important;
+    gap: 0 !important;
+  }
+
+  .doc-zoom-viewport {
+    overflow: visible !important;
+    padding: 0 !important;
+    border: none !important;
+    background: transparent !important;
+  }
+
+  .a4-sheet,
+  .a4-page {
     box-shadow: none !important;
     border: none !important;
     margin: 0 !important;
@@ -99,6 +98,23 @@
     width: 100% !important;
     max-width: none !important;
     min-height: auto !important;
+    border-radius: 0 !important;
+  }
+
+  .a4-page {
+    break-after: page;
+    page-break-after: always;
+  }
+
+  .a4-page:last-child {
+    break-after: auto;
+    page-break-after: auto;
+  }
+
+  #rfq-print {
+    border: none !important;
+    box-shadow: none !important;
+    width: 100% !important;
   }
 
   table {

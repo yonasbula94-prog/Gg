@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import {
   ArrowLeftRight,
   Building2,
@@ -9,62 +8,22 @@ import {
   FileText,
   FolderOpen,
   Hash,
-  KeyRound,
   LayoutDashboard,
-  Lock,
-  LogIn,
-  LogOut,
   Menu,
   Monitor,
   Package,
   Plus,
-  Radio,
   Receipt,
   Redo2,
   Send,
   Settings,
-  ShieldAlert,
   ShoppingCart,
   Tablet,
   Trash2,
   Truck,
   Undo2,
-  Unlock,
-  Users,
   X,
 } from 'lucide-react';
-import { auth, googleAuthProvider } from './lib/firebase';
-import {
-  amendOrgDocument,
-  ApiError,
-  deleteOrgJob,
-  fetchOrgAuditLog,
-  fetchOrgWorkspace,
-  fetchSessionBootstrap,
-  issueOrgDocument,
-  saveOrgJob,
-  updateOrgSettings,
-  voidOrgRegistryEntry,
-} from './lib/apiClient';
-import { AuthGateView } from './components/AuthGateView';
-import { ExecutiveLiveView } from './components/ExecutiveLiveView';
-import { OrgAdminView } from './components/OrgAdminView';
-import { VendorLicenseConsoleView } from './components/VendorLicenseConsoleView';
-import { useExecutiveStream } from './hooks/useExecutiveStream';
-import {
-  enqueueOfflineMutation,
-  flushOfflineOutbox,
-  loadOfflineOutbox,
-  loadOrgCacheSnapshot,
-  saveOrgCacheSnapshot,
-} from './utils/offlineSync';
-import {
-  ROLE_LABELS,
-  type AuthUserProfile,
-  type OfflineLeaseToken,
-  type OrganizationSummary,
-  type PendingInvite,
-} from './types/enterprise';
 import { SupplierRfqView } from './components/SupplierRfqView';
 import { applyPageSnapshot, undoPageKey } from './utils/pageUndo';
 import { HelpView } from './components/HelpView';
@@ -81,6 +40,7 @@ import { PriceCalcView } from './components/PriceCalcView';
 import { RegistryView } from './components/RegistryView';
 import { QuoteApplyOptions, SupplierQuoteImportModal } from './components/SupplierQuoteImportModal';
 import {
+  createBlankItemRow,
   createBlankJob,
   createDefaultCompanyProfile,
   createDefaultWorkflow,
@@ -90,6 +50,7 @@ import {
   loadCompanyProfile,
   loadDashboardPrefs,
   loadJobsWithHealth,
+  loadLanRegistryConfig,
   loadRegistryWithHealth,
   loadThemeCustomization,
   loadThemeVariant,
@@ -103,6 +64,7 @@ import {
   saveCompanyProfile,
   saveDashboardPrefs,
   saveJobs,
+  saveLanRegistryConfig,
   saveRegistry,
   saveThemeCustomization,
   saveThemeVariant,
@@ -110,6 +72,11 @@ import {
   loadAuditLog,
   verifyAdminPassword,
 } from './store/storage';
+import {
+  issueOnLanRegistry,
+  syncLanRegistry,
+  voidOnLanRegistry,
+} from './utils/lanRegistry';
 import { AmendmentDialog } from './components/AmendmentDialog';
 import { auditLogToCsv, diffJobs, isJobLocked, purgeRevisionHistory } from './utils/amendments';
 import { exportAuditLogXlsx } from './utils/excelEngine';
@@ -125,6 +92,7 @@ import {
   JobControls,
   JobItemRow,
   JobWorkflowState,
+  LanRegistryConfig,
   PlatformMode,
   ProcurementJob,
   RegistryEntry,
@@ -142,8 +110,7 @@ import { importWorkbookFromXlsx } from './utils/excelEngine';
 import { detectDefaultPlatform, savePlatformMode } from './utils/platform';
 import { ParsedSupplierQuote, parseSupplierPdfFile } from './utils/supplierQuoteParser';
 
-const TAB_LABELS: Record<WorkspaceTab, string> = {
-  EXECUTIVE: 'Executive Live Dashboard',
+const TAB_LABELS: Partial<Record<WorkspaceTab, string>> = {
   TRACKER: 'Dashboard',
   SUPPLIER_RFQ: 'Supplier RFQ',
   INTERNAL_QUOTE: 'Internal Supplier Quote',
@@ -157,8 +124,6 @@ const TAB_LABELS: Record<WorkspaceTab, string> = {
   REGISTRY: 'Master Registry',
   FILES: 'Import & Export',
   STUDIO: 'Clients & Settings',
-  ORG_ADMIN: 'Organization & Seats',
-  VENDOR_LICENSES: 'Vendor License Console',
   HELP: 'Help & Troubleshooting',
 };
 
@@ -223,392 +188,23 @@ export default function App() {
     [themeId, themeCustomization]
   );
 
-  // ==================== MULTI-USER AUTH & ORGANIZATION STATE ====================
-  const [authReady, setAuthReady] = useState(false);
-  const [authLoading, setAuthLoading] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
-  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
-  const [authUser, setAuthUser] = useState<AuthUserProfile | null>(null);
-  const bootstrapInFlightRef = useRef<Promise<void> | null>(null);
-  const [organizations, setOrganizations] = useState<OrganizationSummary[]>([]);
-  const [pendingInvites, setPendingInvites] = useState<PendingInvite[]>([]);
-  const [activeOrgId, setActiveOrgId] = useState<string | null>(null);
-  const [localStandaloneMode, setLocalStandaloneMode] = useState(false);
-  const [onboardingVendorOpen, setOnboardingVendorOpen] = useState(false);
-  const [offlineLease, setOfflineLease] = useState<OfflineLeaseToken | null>(null);
-  const [pendingOutboxCount, setPendingOutboxCount] = useState(0);
-  const [syncConflict, setSyncConflict] = useState<{
-    jobId: string;
-    localJob: ProcurementJob;
-    serverJob: ProcurementJob;
-    message: string;
-  } | null>(null);
-  const [executiveSafeMode, setExecutiveSafeMode] = useState(false);
-  const [workspaceLoading, setWorkspaceLoading] = useState(false);
-
-  const activeOrg = useMemo(() => {
-    const list = Array.isArray(organizations) ? organizations : [];
-    return list.find((o) => o && o.id === activeOrgId) || null;
-  }, [organizations, activeOrgId]);
-  const isCloudMode = Boolean(!localStandaloneMode && authUser && activeOrg);
-  const isReadOnlyRole = Boolean(
-    isCloudMode &&
-      activeOrg &&
-      (activeOrg.role === 'VIEWER' ||
-        activeOrg.licenseExpired ||
-        ((activeOrg.role === 'CEO_EXECUTIVE' || activeOrg.role === 'ORG_ADMIN') &&
-          executiveSafeMode))
-  );
-
-  // Refs to prevent remote stream updates from re-triggering saves
-  const suppressCloudSaveRef = useRef(false);
-  const jobSaveTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const [lanConfig, setLanConfig] = useState<LanRegistryConfig>(() => loadLanRegistryConfig());
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
   }, []);
 
-  const loadOrganizationWorkspace = useCallback(
-    async (org: OrganizationSummary) => {
-      setWorkspaceLoading(true);
-      try {
-        const snap = await fetchOrgWorkspace(org.id);
-        suppressCloudSaveRef.current = true;
-        saveOrgCacheSnapshot(org.id, snap);
-        setOfflineLease(snap.offlineLease);
-        setOrganizations((prev) =>
-          (Array.isArray(prev) ? prev : []).map((o) =>
-            o && o.id === snap.organization.id ? snap.organization : o
-          )
-        );
-        const hydratedJobs =
-          snap.jobs.length > 0
-            ? snap.jobs.map((j) => normalizeJob(j))
-            : [createBlankJob('Procurement Job #1', snap.companyProfile)];
-        setJobs(hydratedJobs);
-        setActiveJobId((prevId) =>
-          hydratedJobs.some((j) => j.id === prevId) ? prevId : hydratedJobs[0].id
-        );
-        setRegistry(normalizeRegistryEntries(snap.registry));
-        setCompany(normalizeCompanyProfile(snap.companyProfile));
-        setThemeId(snap.themeVariant);
-        setThemeCustomization(normalizeThemeCustomization(snap.themeCustomization));
-        setDashboardPrefs(snap.dashboardPrefs);
-        setPendingOutboxCount(loadOfflineOutbox(org.id).length);
-
-        if (snap.organization.role === 'CEO_EXECUTIVE') {
-          setExecutiveSafeMode(true);
-          setActiveTab('EXECUTIVE');
-        } else if (snap.organization.licenseExpired && snap.organization.role === 'ORG_ADMIN') {
-          setActiveTab('ORG_ADMIN');
-        }
-        setTimeout(() => {
-          suppressCloudSaveRef.current = false;
-        }, 120);
-      } catch (err) {
-        // Offline resilience: fall back to validated 7-day cached snapshot if available
-        const cached = loadOrgCacheSnapshot(org.id);
-        if (cached) {
-          suppressCloudSaveRef.current = true;
-          setOfflineLease(cached.offlineLease);
-          const hydratedJobs =
-            cached.jobs.length > 0
-              ? cached.jobs.map((j) => normalizeJob(j))
-              : [createBlankJob('Procurement Job #1', cached.companyProfile)];
-          setJobs(hydratedJobs);
-          setActiveJobId(hydratedJobs[0].id);
-          setRegistry(normalizeRegistryEntries(cached.registry));
-          setCompany(normalizeCompanyProfile(cached.companyProfile));
-          setThemeId(cached.themeVariant);
-          setThemeCustomization(normalizeThemeCustomization(cached.themeCustomization));
-          setDashboardPrefs(cached.dashboardPrefs);
-          setPendingOutboxCount(loadOfflineOutbox(org.id).length);
-          setToast(
-            `Offline cache loaded (signed lease valid until ${cached.offlineLease.expiresAt.slice(0, 10)}). Draft edits will queue and sync on reconnect.`
-          );
-          setTimeout(() => {
-            suppressCloudSaveRef.current = false;
-          }, 120);
-        } else {
-          setToast(
-            err instanceof Error
-              ? err.message
-              : 'Could not load organization workspace from server.'
-          );
-        }
-      } finally {
-        setWorkspaceLoading(false);
-      }
-    },
-    []
-  );
-
-  const formatAuthError = (err: unknown): string => {
-    const code =
-      typeof err === 'object' && err !== null && 'code' in err
-        ? String((err as { code?: unknown }).code || '')
-        : '';
-    switch (code) {
-      case 'auth/popup-blocked':
-        return 'Your browser blocked the Google Sign-In popup. Please allow popups for this site and tap Continue with Google again.';
-      case 'auth/popup-closed-by-user':
-      case 'auth/cancelled-popup-request':
-        return 'Google Sign-In was closed before completing. Tap Continue with Google to try again.';
-      case 'auth/unauthorized-domain':
-        return `This domain (${window.location.hostname}) is not authorized in Firebase Authentication yet. Add it under Firebase Console → Authentication → Settings → Authorized domains.`;
-      case 'auth/operation-not-allowed':
-        return 'Google Sign-In is not enabled in Firebase Authentication for this project.';
-      case 'auth/network-request-failed':
-        return 'Network error contacting Google Sign-In. Check your internet connection and try again.';
-      default:
-        return err instanceof Error ? err.message : 'Could not verify your workspace session.';
+  useEffect(() => {
+    if (!saveJobs(jobs)) {
+      setToast('Local storage is nearly full. Export a JSON Backup in Import & Export to safeguard your jobs.');
     }
-  };
-
-  const bootstrapSession = useCallback(
-    async (explicitUser?: User | null) => {
-      if (bootstrapInFlightRef.current) {
-        return bootstrapInFlightRef.current;
-      }
-
-      const task = (async () => {
-        const fbUser = explicitUser ?? auth.currentUser;
-        if (!fbUser) {
-          setAuthUser(null);
-          setOrganizations([]);
-          setPendingInvites([]);
-          setActiveOrgId(null);
-          setAuthLoading(false);
-          setAuthReady(true);
-          return;
-        }
-
-        setAuthLoading(true);
-        setAuthError(null);
-        try {
-          const freshIdToken = await fbUser.getIdToken(true);
-          const session = await fetchSessionBootstrap(freshIdToken);
-          if (!session || !session.user || !Array.isArray(session.organizations)) {
-            throw new Error('Workspace session response was incomplete. Please sign in again.');
-          }
-          const nextOrgs = session.organizations.filter(
-            (o): o is OrganizationSummary => Boolean(o && typeof o.id === 'string')
-          );
-          const nextInvites = Array.isArray(session.pendingInvites) ? session.pendingInvites : [];
-          setAuthUser(session.user);
-          setOrganizations(nextOrgs);
-          setPendingInvites(nextInvites);
-          if (nextOrgs.length > 0) {
-            const chosen = nextOrgs[0];
-            setActiveOrgId(chosen.id);
-            setLocalStandaloneMode(false);
-            await loadOrganizationWorkspace(chosen);
-          } else {
-            setActiveOrgId(null);
-          }
-        } catch (err) {
-          setAuthError(formatAuthError(err));
-        } finally {
-          setAuthLoading(false);
-          setAuthReady(true);
-        }
-      })();
-
-      bootstrapInFlightRef.current = task;
-      try {
-        await task;
-      } finally {
-        if (bootstrapInFlightRef.current === task) {
-          bootstrapInFlightRef.current = null;
-        }
-      }
-    },
-    [loadOrganizationWorkspace]
-  );
+  }, [jobs]);
 
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async (fbUser) => {
-      setFirebaseUser(fbUser);
-      if (fbUser) {
-        await bootstrapSession(fbUser);
-      } else {
-        setAuthUser(null);
-        setOrganizations([]);
-        setPendingInvites([]);
-        setActiveOrgId(null);
-        setAuthLoading(false);
-        setAuthReady(true);
-      }
-    });
-    return () => unsub();
-  }, [bootstrapSession]);
-
-  const handleGoogleSignIn = async () => {
-    setAuthLoading(true);
-    setAuthError(null);
-    try {
-      const cred = await signInWithPopup(auth, googleAuthProvider);
-      if (cred.user) {
-        setFirebaseUser(cred.user);
-        await bootstrapSession(cred.user);
-      }
-    } catch (err) {
-      setAuthError(formatAuthError(err));
-    } finally {
-      setAuthLoading(false);
+    if (!saveRegistry(registry)) {
+      setToast('Local storage is nearly full. Export Master_Registry.xlsx or JSON Backup to protect records.');
     }
-  };
-
-  const handleRetrySession = async () => {
-    const current = auth.currentUser ?? firebaseUser;
-    if (current) {
-      await bootstrapSession(current);
-    } else {
-      await handleGoogleSignIn();
-    }
-  };
-
-  const handleSignOut = async () => {
-    try {
-      await signOut(auth);
-      setFirebaseUser(null);
-      setActiveOrgId(null);
-      setAuthUser(null);
-      setAuthError(null);
-      setOrganizations([]);
-      setPendingInvites([]);
-      setLocalStandaloneMode(false);
-      setOnboardingVendorOpen(false);
-    } catch {
-      showToast('Could not sign out cleanly.');
-    }
-  };
-
-  const handleFlushOfflineOutbox = useCallback(async () => {
-    if (!activeOrgId || !isCloudMode) return;
-    const result = await flushOfflineOutbox(activeOrgId);
-    setPendingOutboxCount(result.remaining.length);
-    if (result.conflicts.length > 0) {
-      setSyncConflict(result.conflicts[0]);
-      showToast('A sync conflict was detected. Review the banner to choose which version to keep.');
-    } else if (result.syncedCount > 0) {
-      showToast(`Synced ${result.syncedCount} queued offline change(s) to the cloud workspace.`);
-    }
-  }, [activeOrgId, isCloudMode, showToast]);
-
-  useEffect(() => {
-    if (!isCloudMode || !activeOrgId) return;
-    const onOnline = () => {
-      handleFlushOfflineOutbox();
-    };
-    window.addEventListener('online', onOnline);
-    return () => window.removeEventListener('online', onOnline);
-  }, [isCloudMode, activeOrgId, handleFlushOfflineOutbox]);
-
-  const queueCloudJobSync = useCallback(
-    (jobToSync: ProcurementJob, options?: { immediate?: boolean; auditReason?: string; forceOverwrite?: boolean }) => {
-      if (!isCloudMode || !activeOrgId || suppressCloudSaveRef.current) return;
-
-      const execute = async () => {
-        try {
-          const res = await saveOrgJob(activeOrgId, jobToSync, {
-            baseVersion: jobToSync.version,
-            forceOverwrite: options?.forceOverwrite,
-            auditReason: options?.auditReason,
-          });
-          setJobs((prev) =>
-            prev.map((j) => (j.id === res.job.id ? { ...j, version: res.version } : j))
-          );
-        } catch (err) {
-          if (err instanceof ApiError && err.status === 409) {
-            const data = err.data as { serverJob?: ProcurementJob } | undefined;
-            if (data?.serverJob) {
-              setSyncConflict({
-                jobId: jobToSync.id,
-                localJob: jobToSync,
-                serverJob: normalizeJob(data.serverJob),
-                message: err.message,
-              });
-              return;
-            }
-          }
-          const updatedQueue = enqueueOfflineMutation(activeOrgId, {
-            kind: 'upsert_job',
-            jobId: jobToSync.id,
-            payload: jobToSync,
-          });
-          setPendingOutboxCount(updatedQueue.length);
-        }
-      };
-
-      const existingTimer = jobSaveTimersRef.current.get(jobToSync.id);
-      if (existingTimer) clearTimeout(existingTimer);
-
-      if (options?.immediate) {
-        jobSaveTimersRef.current.delete(jobToSync.id);
-        void execute();
-      } else {
-        const t = setTimeout(() => {
-          jobSaveTimersRef.current.delete(jobToSync.id);
-          void execute();
-        }, 650);
-        jobSaveTimersRef.current.set(jobToSync.id, t);
-      }
-    },
-    [isCloudMode, activeOrgId]
-  );
-
-  // Real-time SSE Live Stream for CEO Executive Dashboard & Multi-User Workspace Sync
-  const executiveStream = useExecutiveStream({
-    orgId: activeOrgId,
-    enabled: Boolean(isCloudMode && activeOrg && !activeOrg.licenseExpired),
-    onRemoteJobUpdated: (remoteJob, updatedByUid) => {
-      if (updatedByUid && authUser && updatedByUid === authUser.uid) return;
-      const norm = normalizeJob(remoteJob);
-      setJobs((prev) => {
-        const exists = prev.some((j) => j.id === norm.id);
-        return exists ? prev.map((j) => (j.id === norm.id ? norm : j)) : [norm, ...prev];
-      });
-    },
-    onRemoteJobDeleted: (deletedJobId, deletedByUid) => {
-      if (deletedByUid && authUser && deletedByUid === authUser.uid) return;
-      setJobs((prev) => {
-        const filtered = prev.filter((j) => j.id !== deletedJobId);
-        return filtered.length > 0 ? filtered : prev;
-      });
-    },
-    onRemoteDocIssued: (remoteJob, regEntry) => {
-      const norm = normalizeJob(remoteJob);
-      setJobs((prev) => prev.map((j) => (j.id === norm.id ? norm : j)));
-      setRegistry((prev) => mergeRegistryEntries(prev, [regEntry]));
-    },
-    onRemoteRegistryVoided: (docNumber, voidReason) => {
-      setRegistry((prev) =>
-        prev.map((e) => (e.docNumber === docNumber ? { ...e, status: 'VOID', voidReason } : e))
-      );
-    },
-    onSeatRevoked: (reason) => {
-      showToast(reason);
-      setActiveOrgId(null);
-      void bootstrapSession();
-    },
-  });
-
-  useEffect(() => {
-    if (localStandaloneMode) {
-      if (!saveJobs(jobs)) {
-        setToast('Local storage is nearly full. Export a JSON Backup in Import & Export to safeguard your jobs.');
-      }
-    }
-  }, [jobs, localStandaloneMode]);
-
-  useEffect(() => {
-    if (localStandaloneMode) {
-      if (!saveRegistry(registry)) {
-        setToast('Local storage is nearly full. Export Master_Registry.xlsx or JSON Backup to protect records.');
-      }
-    }
-  }, [registry, localStandaloneMode]);
+  }, [registry]);
 
   useEffect(() => {
     const purged = purgeRevisionHistory(jobs);
@@ -616,34 +212,46 @@ export default function App() {
   }, [jobs]);
 
   useEffect(() => {
-    if (localStandaloneMode) saveThemeVariant(themeId);
-    else if (isCloudMode && activeOrgId && !suppressCloudSaveRef.current) {
-      updateOrgSettings(activeOrgId, { themeVariant: themeId }).catch(() => {});
-    }
-  }, [themeId, localStandaloneMode, isCloudMode, activeOrgId]);
+    saveThemeVariant(themeId);
+  }, [themeId]);
 
   useEffect(() => {
-    if (localStandaloneMode) saveThemeCustomization(themeCustomization);
-    else if (isCloudMode && activeOrgId && !suppressCloudSaveRef.current) {
-      updateOrgSettings(activeOrgId, { themeCustomization }).catch(() => {});
-    }
-  }, [themeCustomization, localStandaloneMode, isCloudMode, activeOrgId]);
+    saveThemeCustomization(themeCustomization);
+  }, [themeCustomization]);
 
   useEffect(() => {
-    if (localStandaloneMode) {
-      if (!saveCompanyProfile(company)) {
-        setToast('Could not save company settings (logo image may be too large for browser storage).');
-      }
+    if (!saveCompanyProfile(company)) {
+      setToast('Could not save company settings (logo image may be too large for browser storage).');
     }
-  }, [company, localStandaloneMode]);
+  }, [company]);
 
   useEffect(() => savePlatformMode(platformMode), [platformMode]);
   useEffect(() => {
-    if (localStandaloneMode) saveDashboardPrefs(dashboardPrefs);
-    else if (isCloudMode && activeOrgId && !suppressCloudSaveRef.current) {
-      updateOrgSettings(activeOrgId, { dashboardPrefs }).catch(() => {});
-    }
-  }, [dashboardPrefs, localStandaloneMode, isCloudMode, activeOrgId]);
+    saveDashboardPrefs(dashboardPrefs);
+  }, [dashboardPrefs]);
+
+  useEffect(() => {
+    saveLanRegistryConfig(lanConfig);
+  }, [lanConfig]);
+
+  useEffect(() => {
+    if (!lanConfig.enabled || !lanConfig.autoSync) return;
+    let cancelled = false;
+    syncLanRegistry(lanConfig.serverUrl, registry, nextSeq)
+      .then((snap) => {
+        if (cancelled) return;
+        setRegistry((prev) => mergeRegistryEntries(prev, snap.entries));
+        setLanConfig((prev) => ({ ...prev, lastSyncedAt: new Date().toISOString() }));
+      })
+      .catch(() => {
+        // Standalone fallback works silently when LAN server is offline
+      });
+    return () => {
+      cancelled = true;
+    };
+    // Run on toggle or server URL change in standalone mode
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lanConfig.enabled, lanConfig.serverUrl, lanConfig.autoSync]);
 
   useEffect(() => {
     if (activeJob?.id) saveActiveJobId(activeJob.id);
@@ -666,15 +274,7 @@ export default function App() {
 
   const currentUndoKey = () => `${activeJob.id}|${undoPageKey(activeTab)}`;
 
-  const mutateSystemJob = (updater: (job: ProcurementJob) => ProcurementJob, options?: { skipCloudSync?: boolean; auditReason?: string }) => {
-    if (isReadOnlyRole) {
-      showToast(
-        executiveSafeMode
-          ? 'Safe Read-Only Mode is ON. Switch to Full Edit Access in the toolbar to modify jobs.'
-          : 'Your current seat or license state is read-only.'
-      );
-      return;
-    }
+  const mutateSystemJob = (updater: (job: ProcurementJob) => ProcurementJob) => {
     const h = historyFor(currentUndoKey());
     const now = Date.now();
     if (now - h.lastEditAt > UNDO_COALESCE_MS) {
@@ -684,17 +284,12 @@ export default function App() {
       setHistoryVersion((v) => v + 1);
     }
     h.lastEditAt = now;
-    let updatedRef: ProcurementJob | null = null;
     setJobs((prev) =>
       prev.map((j) => {
         if (j.id !== activeJob.id) return j;
-        updatedRef = { ...updater(j), updatedAt: new Date().toISOString() };
-        return updatedRef;
+        return { ...updater(j), updatedAt: new Date().toISOString() };
       })
     );
-    if (updatedRef && !options?.skipCloudSync) {
-      queueCloudJobSync(updatedRef, { auditReason: options?.auditReason });
-    }
   };
 
   const isEditingLocked = () => isJobLocked(activeJob) && amendment?.jobId !== activeJob.id;
@@ -855,18 +450,63 @@ export default function App() {
     }));
   };
 
-  // Uploaded end-user RFQ lines go into empty rows only, in order. Filled rows are never overwritten.
+  // Uploaded end-user RFQ lines go into empty rows first, then append new dynamic rows automatically. Existing rows are never overwritten.
   const handleFillEmptyRows = (items: { requestedDescription: string; uom: string; qty: number | null }[]) => {
     mutateActiveJob((j) => {
       const queue = [...items];
-      return {
-        ...j,
-        items: j.items.map((it) => {
-          if (queue.length === 0 || it.requestedDescription || it.offeredDescription) return it;
-          const next = queue.shift()!;
-          return { ...it, requestedDescription: next.requestedDescription, offeredDescription: next.requestedDescription, uom: next.uom, qty: next.qty };
-        }),
-      };
+      const nextItems = j.items.map((it) => {
+        if (queue.length === 0 || it.requestedDescription || it.offeredDescription) return it;
+        const next = queue.shift()!;
+        return {
+          ...it,
+          requestedDescription: next.requestedDescription,
+          offeredDescription: next.requestedDescription,
+          uom: next.uom,
+          qty: next.qty,
+        };
+      });
+      while (queue.length > 0) {
+        const next = queue.shift()!;
+        nextItems.push({
+          ...createBlankItemRow(17 + nextItems.length),
+          requestedDescription: next.requestedDescription,
+          offeredDescription: next.requestedDescription,
+          uom: next.uom,
+          qty: next.qty,
+        });
+      }
+      return { ...j, items: nextItems };
+    });
+  };
+
+  const handleAddJobRows = (count = 5) => {
+    const safeCount = Math.max(1, Math.min(100, Math.floor(count)));
+    mutateActiveJob((j) => {
+      const startIdx = j.items.length;
+      const appended = Array.from({ length: safeCount }, (_, i) =>
+        createBlankItemRow(17 + startIdx + i)
+      );
+      return { ...j, items: [...j.items, ...appended] };
+    });
+  };
+
+  const handleTrimTrailingEmptyRows = () => {
+    mutateActiveJob((j) => {
+      const next = [...j.items];
+      while (next.length > 20) {
+        const last = next[next.length - 1];
+        const hasData =
+          Boolean(last.requestedDescription.trim()) ||
+          Boolean(last.offeredDescription.trim()) ||
+          Boolean(last.uom.trim()) ||
+          last.qty !== null ||
+          last.supplierUnitCost !== null ||
+          last.boxes !== null ||
+          Boolean(last.cartonNo.trim());
+        if (hasData) break;
+        next.pop();
+      }
+      return { ...j, items: next };
     });
   };
 
@@ -880,35 +520,23 @@ export default function App() {
   };
 
   const handleCreateNewJob = () => {
-    if (isReadOnlyRole) {
-      showToast('Switch off Safe Read-Only Mode to create a new job.');
-      return;
-    }
     const num = jobs.length + 1;
     const fresh = createBlankJob(`Procurement Job #${num}`, company);
-    if (authUser) {
-      fresh.preparedBy = authUser.displayName || authUser.email;
-    }
     setJobs((prev) => [fresh, ...prev]);
     setActiveJobId(fresh.id);
     setActiveTab('QT');
     setSidebarOpen(false);
-    queueCloudJobSync(fresh, { immediate: true, auditReason: 'Created blank job' });
     showToast(`Created fresh job: ${fresh.jobName}`);
   };
 
   const handleDuplicateAsNewJob = () => {
-    if (isReadOnlyRole) {
-      showToast('Switch off Safe Read-Only Mode to duplicate a job.');
-      return;
-    }
     const copy: ProcurementJob = {
       ...safeDeepClone(activeJob),
       id: `job-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       jobName: `${activeJob.jobName} (Revision)`,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
-      preparedBy: authUser?.displayName || authUser?.email || activeJob.preparedBy,
+      preparedBy: activeJob.preparedBy,
       jobSequence: undefined,
       jobSequenceYear: undefined,
       version: 1,
@@ -918,22 +546,16 @@ export default function App() {
     setJobs((prev) => [copy, ...prev]);
     setActiveJobId(copy.id);
     setActiveTab('QT');
-    queueCloudJobSync(copy, { immediate: true, auditReason: 'Duplicated as revision job' });
     showToast(`Created unlocked revision job: ${copy.jobName} (will receive a new sequence when issued)`);
   };
 
   const handleDeleteCurrentJob = () => {
-    if (isReadOnlyRole) {
-      showToast('Switch off Safe Read-Only Mode to delete a job.');
-      return;
-    }
     if (jobs.length <= 1) return;
     const target = activeJob;
     setConfirmDialog({
       title: `Delete "${target.jobName}"?`,
-      message: isCloudMode
-        ? 'This permanently removes the job from your organization workspace. Claimed document numbers remain recorded in the Master Registry.'
-        : 'This permanently removes the job from your local workspace. Claimed document numbers remain recorded in the Master Registry.',
+      message:
+        'This permanently removes the job from your local workspace. Claimed document numbers remain recorded in the Master Registry.',
       confirmLabel: 'Delete Job',
       destructive: true,
       onConfirm: () => {
@@ -947,50 +569,12 @@ export default function App() {
           setActiveJobId(remaining[0].id);
           return remaining;
         });
-        if (isCloudMode && activeOrgId) {
-          deleteOrgJob(activeOrgId, target.id).catch(() => {
-            const q = enqueueOfflineMutation(activeOrgId, {
-              kind: 'delete_job',
-              jobId: target.id,
-              payload: null,
-            });
-            setPendingOutboxCount(q.length);
-          });
-        }
         showToast(`Removed job "${target.jobName}".`);
       },
     });
   };
 
   const handleIssueDocument = (prefix: DocPrefix) => {
-    if (isReadOnlyRole) {
-      showToast('Switch off Safe Read-Only Mode to issue trade documents.');
-      return;
-    }
-
-    if (isCloudMode && activeOrgId) {
-      if (!navigator.onLine) {
-        showToast(
-          'Connect to the server before issuing a document so a unique Master Registry sequence number can be locked safely.'
-        );
-        return;
-      }
-      issueOrgDocument(activeOrgId, activeJob, prefix)
-        .then((res) => {
-          const norm = normalizeJob(res.job);
-          setJobs((prev) => prev.map((j) => (j.id === norm.id ? norm : j)));
-          setRegistry((prev) => mergeRegistryEntries(prev, [res.registryEntry]));
-          showToast(
-            `Issued ${res.docNumber} (Atomic Org Seq #${String(res.sequence).padStart(3, '0')}) — streamed live to executive dashboard.`
-          );
-        })
-        .catch((err) => {
-          showToast(err instanceof Error ? err.message : 'Could not issue document on server.');
-        });
-      return;
-    }
-
-    // Standalone offline local mode fallback
     const hasAssignedSeq =
       typeof activeJob.jobSequence === 'number' && activeJob.jobSequence > 0;
     const seq = hasAssignedSeq
@@ -1088,36 +672,38 @@ export default function App() {
     } else {
       showToast(`Issued ${docNumber} sharing Job Seq #${String(seq).padStart(3, '0')}.`);
     }
+
+    // Optional LAN Shared Registry Server sync in standalone mode
+    if (lanConfig.enabled) {
+      const capturedJobId = activeJob.id;
+      issueOnLanRegistry(lanConfig.serverUrl, newRegEntry)
+        .then(({ entry, snapshot }) => {
+          setRegistry((prev) => mergeRegistryEntries(prev, snapshot.entries));
+          setLanConfig((prev) => ({ ...prev, lastSyncedAt: snapshot.updatedAt }));
+          if (entry.docNumber !== docNumber || entry.sequence !== seq) {
+            setJobs((prev) =>
+              prev.map((j) => {
+                if (j.id !== capturedJobId) return j;
+                const rec = j.issuedDocs[prefix];
+                return {
+                  ...j,
+                  jobSequence: entry.sequence,
+                  issuedDocs: rec
+                    ? { ...j.issuedDocs, [prefix]: { ...rec, docNumber: entry.docNumber, sequence: entry.sequence } }
+                    : j.issuedDocs,
+                };
+              })
+            );
+            showToast(`LAN Registry assigned shared sequence #${String(entry.sequence).padStart(3, '0')} (${entry.docNumber}).`);
+          }
+        })
+        .catch(() => {
+          showToast(`Issued ${docNumber} locally (LAN registry server offline — sync when available).`);
+        });
+    }
   };
 
   const handleVoidRegistryEntry = (docNumber: string, reason: string) => {
-    if (isCloudMode && activeOrgId) {
-      voidOrgRegistryEntry(activeOrgId, docNumber, reason)
-        .then((res) => {
-          setRegistry((prev) =>
-            prev.map((e) => (e.docNumber === docNumber ? res.entry : e))
-          );
-          setJobs((prev) =>
-            prev.map((j) => {
-              const nextIssued = { ...j.issuedDocs };
-              let changed = false;
-              (Object.keys(nextIssued) as DocPrefix[]).forEach((p) => {
-                if (nextIssued[p]?.docNumber === docNumber) {
-                  nextIssued[p] = { ...nextIssued[p]!, isVoided: true };
-                  changed = true;
-                }
-              });
-              return changed ? { ...j, issuedDocs: nextIssued } : j;
-            })
-          );
-          showToast(`Marked ${docNumber} as VOID across organization Master Registry.`);
-        })
-        .catch((err) => {
-          showToast(err instanceof Error ? err.message : 'Could not void registry entry.');
-        });
-      return;
-    }
-
     setRegistry((prev) =>
       prev.map((e) =>
         e.docNumber === docNumber ? { ...e, status: 'VOID', voidReason: reason } : e
@@ -1137,10 +723,28 @@ export default function App() {
       })
     );
     showToast(`Marked ${docNumber} as VOID. Document number permanently retired.`);
+    if (lanConfig.enabled) {
+      voidOnLanRegistry(lanConfig.serverUrl, docNumber, reason)
+        .then(({ snapshot }) => {
+          setRegistry((prev) => mergeRegistryEntries(prev, snapshot.entries));
+          setLanConfig((prev) => ({ ...prev, lastSyncedAt: snapshot.updatedAt }));
+        })
+        .catch(() => {
+          // Keep local VOID and sync later
+        });
+    }
   };
 
   const handleSyncRegistry = (incoming: RegistryEntry[]) => {
     setRegistry((prev) => mergeRegistryEntries(prev, incoming));
+  };
+
+  const handleSyncLanNow = async (overrideCfg?: LanRegistryConfig) => {
+    const targetCfg = overrideCfg || lanConfig;
+    const snap = await syncLanRegistry(targetCfg.serverUrl, registry, nextSeq);
+    setRegistry((prev) => mergeRegistryEntries(prev, snap.entries));
+    setLanConfig((prev) => ({ ...prev, ...targetCfg, lastSyncedAt: snap.updatedAt }));
+    showToast(`Synced ${snap.entries.length} registry records with LAN server (Next #${String(snap.nextSequence).padStart(3, '0')}).`);
   };
 
   const handleImportJob = (imported: ProcurementJob) => {
@@ -1148,14 +752,13 @@ export default function App() {
     setJobs((prev) => [normalized, ...prev]);
     setActiveJobId(normalized.id);
     setActiveTab('QT');
-    queueCloudJobSync(normalized, { immediate: true, auditReason: 'Imported workbook job' });
   };
 
   const handleApplySupplierQuote = (
     quote: ParsedSupplierQuote,
     options: QuoteApplyOptions
   ) => {
-    const selectedItems = quote.items.filter((it) => it.selected).slice(0, 20);
+    const selectedItems = quote.items.filter((it) => it.selected);
     if (selectedItems.length === 0) return;
 
     const buildUpdatedJob = (base: ProcurementJob): ProcurementJob => {
@@ -1179,7 +782,9 @@ export default function App() {
         }
       }
 
-      const nextItems = base.items.map((row, idx) => {
+      const targetLen = Math.max(base.items.length, selectedItems.length);
+      const nextItems = Array.from({ length: targetLen }, (_, idx) => {
+        const row = base.items[idx] || createBlankItemRow(17 + idx);
         const src = selectedItems[idx];
         if (!src) return row;
         const nextCustom = { ...(row.customFields || {}) };
@@ -1227,11 +832,6 @@ export default function App() {
       };
     };
 
-    if (isReadOnlyRole) {
-      showToast('Switch off Safe Read-Only Mode to apply a supplier quote.');
-      return;
-    }
-
     if (options.target === 'new_job') {
       const fresh = buildUpdatedJob(
         createBlankJob(
@@ -1241,10 +841,6 @@ export default function App() {
       );
       setJobs((prev) => [fresh, ...prev]);
       setActiveJobId(fresh.id);
-      queueCloudJobSync(fresh, {
-        immediate: true,
-        auditReason: 'Created job from supplier quote',
-      });
     } else {
       mutateActiveJob(buildUpdatedJob);
     }
@@ -1289,13 +885,7 @@ export default function App() {
   const handleUpdateCompany = (patch: Partial<CompanyProfile>) => {
     setCompany((prev) => {
       const next = { ...prev, ...patch };
-      if (localStandaloneMode) {
-        saveCompanyProfile(next);
-      } else if (isCloudMode && activeOrgId) {
-        updateOrgSettings(activeOrgId, { companyProfile: next }).catch((err) => {
-          showToast(err instanceof Error ? err.message : 'Could not save company profile.');
-        });
-      }
+      saveCompanyProfile(next);
       return next;
     });
     if (patch.endUserAddresses) {
@@ -1396,30 +986,6 @@ export default function App() {
       return;
     }
 
-    if (isCloudMode && activeOrgId) {
-      amendOrgDocument(activeOrgId, job, prefix, reason, changes)
-        .then((res) => {
-          const norm = normalizeJob(res.job);
-          setJobs((prev) => prev.map((j) => (j.id === norm.id ? norm : j)));
-          setRegistry((prev) =>
-            prev.map((e) =>
-              e.docNumber === res.docNumber
-                ? { ...e, amount: res.amount, revision: res.revision }
-                : e
-            )
-          );
-          showToast(
-            `Saved ${res.docNumber} as Rev ${res.revision}. ${changes.length} change(s) logged to organization audit trail.`
-          );
-          setAmendment(null);
-          setAmendDialog(null);
-        })
-        .catch((err) => {
-          showToast(err instanceof Error ? err.message : 'Could not save revision.');
-        });
-      return;
-    }
-
     const now = new Date().toISOString();
     const previousRev = doc.revision ?? 1;
     const newRev = previousRev + 1;
@@ -1479,17 +1045,7 @@ export default function App() {
   };
 
   const handleExportAuditLog = async (format: 'json' | 'csv' | 'xlsx') => {
-    let entries: AuditEntry[] = [];
-    if (isCloudMode && activeOrgId) {
-      try {
-        const res = await fetchOrgAuditLog(activeOrgId);
-        entries = res.entries;
-      } catch {
-        entries = loadAuditLog();
-      }
-    } else {
-      entries = loadAuditLog();
-    }
+    const entries: AuditEntry[] = loadAuditLog();
     const day = new Date().toISOString().slice(0, 10);
     if (format === 'xlsx') {
       await exportAuditLogXlsx(entries, company);
@@ -1545,15 +1101,6 @@ export default function App() {
     {
       group: 'Overview',
       items: [
-        ...(isCloudMode
-          ? [
-              {
-                id: 'EXECUTIVE' as WorkspaceTab,
-                label: 'Executive Live',
-                icon: <Radio className="w-4 h-4" />,
-              },
-            ]
-          : []),
         { id: 'TRACKER', label: 'Dashboard', icon: <LayoutDashboard className="w-4 h-4" /> },
       ],
     },
@@ -1582,24 +1129,6 @@ export default function App() {
         { id: 'REGISTRY', label: 'Master Registry', icon: <Hash className="w-4 h-4" /> },
         { id: 'FILES', label: 'Import & Export', icon: <ArrowLeftRight className="w-4 h-4" /> },
         { id: 'STUDIO', label: 'Clients & Settings', icon: <Settings className="w-4 h-4" /> },
-        ...(isCloudMode
-          ? [
-              {
-                id: 'ORG_ADMIN' as WorkspaceTab,
-                label: 'Organization & Seats',
-                icon: <Users className="w-4 h-4" />,
-              },
-            ]
-          : []),
-        ...(authUser?.isVendorAdmin
-          ? [
-              {
-                id: 'VENDOR_LICENSES' as WorkspaceTab,
-                label: 'Vendor License Keys',
-                icon: <KeyRound className="w-4 h-4" />,
-              },
-            ]
-          : []),
         { id: 'HELP', label: 'Help & Troubleshooting', icon: <CircleHelp className="w-4 h-4" /> },
       ],
     },
@@ -1609,70 +1138,6 @@ export default function App() {
     ['QT', 'PI', 'PO', 'PL', 'DN', 'CI'].includes(tab);
 
   const endUser = getResolvedEndUser(activeJob) || 'Unassigned End User';
-
-  // Gate 1: Initial Auth check loading
-  if (!authReady) {
-    return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
-        <div className="bg-white border border-slate-200 rounded-xl px-8 py-6 text-center space-y-2">
-          <div className="font-display text-sm font-semibold text-slate-900">
-            Connecting to Grand Group Procurement Suite...
-          </div>
-          <div className="text-xs text-slate-500">Verifying workspace session</div>
-        </div>
-      </div>
-    );
-  }
-
-  // Gate 2: Standalone Vendor Console opened from Onboarding
-  if (!localStandaloneMode && authUser?.isVendorAdmin && !activeOrg && onboardingVendorOpen) {
-    return (
-      <div className="min-h-screen bg-slate-50 p-6 max-w-6xl mx-auto">
-        <VendorLicenseConsoleView
-          onNotify={showToast}
-          onBack={() => setOnboardingVendorOpen(false)}
-        />
-        {toast && (
-          <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 rounded-lg bg-slate-900 px-4 py-2.5 text-xs font-medium text-white shadow-lg">
-            {toast}
-          </div>
-        )}
-      </div>
-    );
-  }
-
-  // Gate 3: Sign-In or Organization Onboarding (unless user chose Standalone Offline Local Mode)
-  if (!localStandaloneMode && (!authUser || !activeOrg)) {
-    return (
-      <AuthGateView
-        mode={authUser ? 'org_onboarding' : 'sign_in'}
-        user={authUser}
-        firebaseUserEmail={firebaseUser?.email ?? null}
-        pendingInvites={pendingInvites}
-        authLoading={authLoading}
-        authError={authError}
-        onGoogleSignIn={handleGoogleSignIn}
-        onRetrySession={handleRetrySession}
-        onSignOut={handleSignOut}
-        onEnterLocalOfflineMode={() => {
-          setLocalStandaloneMode(true);
-          setActiveTab('TRACKER');
-        }}
-        onOrganizationReady={async (org) => {
-          if (!org || typeof org.id !== 'string') return;
-          setOrganizations((prev) => [
-            org,
-            ...(Array.isArray(prev) ? prev : []).filter((o) => o && o.id !== org.id),
-          ]);
-          setActiveOrgId(org.id);
-          await loadOrganizationWorkspace(org);
-        }}
-        onOpenVendorConsole={
-          authUser?.isVendorAdmin ? () => setOnboardingVendorOpen(true) : undefined
-        }
-      />
-    );
-  }
 
   return (
     <div className="min-h-screen flex bg-slate-50 text-slate-900">
@@ -1812,61 +1277,6 @@ export default function App() {
             </div>
           ))}
         </nav>
-
-        {/* Organization Account & Role Footer */}
-        <div className="p-3 border-t border-slate-200 bg-slate-50/70 space-y-2">
-          {isCloudMode && activeOrg && authUser ? (
-            <>
-              {organizations.length > 1 && (
-                <select
-                  aria-label="Switch organization"
-                  value={activeOrg.id}
-                  onChange={(e) => {
-                    const nextOrg = organizations.find((o) => o.id === e.target.value);
-                    if (nextOrg) {
-                      setActiveOrgId(nextOrg.id);
-                      void loadOrganizationWorkspace(nextOrg);
-                    }
-                  }}
-                  className="w-full rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs font-medium text-slate-800"
-                >
-                  {organizations.map((o) => (
-                    <option key={o.id} value={o.id}>
-                      {o.name} ({ROLE_LABELS[o.role]})
-                    </option>
-                  ))}
-                </select>
-              )}
-              <div className="flex items-center justify-between gap-2 px-1">
-                <div className="min-w-0">
-                  <div className="text-xs font-semibold text-slate-900 truncate">
-                    {authUser.displayName || authUser.email}
-                  </div>
-                  <div className="text-[11px] text-slate-500 truncate">
-                    {ROLE_LABELS[activeOrg.role]} · {activeOrg.activeSeatsUsed}/{activeOrg.seatLimit} seats
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleSignOut}
-                  title="Sign out"
-                  className="p-1.5 rounded-md text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 cursor-pointer shrink-0"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setLocalStandaloneMode(false)}
-              className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 px-3 py-2 text-xs font-semibold text-slate-800 cursor-pointer"
-            >
-              <LogIn className="w-3.5 h-3.5" />
-              <span>Sign In to Cloud Organization</span>
-            </button>
-          )}
-        </div>
       </aside>
 
       {/* Main Content Shell */}
@@ -1966,61 +1376,8 @@ export default function App() {
             </span>
           </div>
 
-          {/* Executive Safe Mode / Live Shortcut & Platform Version Switcher */}
+          {/* Platform Version Switcher */}
           <div className="flex flex-wrap items-center gap-2.5">
-            {isCloudMode && activeOrg && activeTab !== 'EXECUTIVE' && (
-              <button
-                type="button"
-                onClick={() => setActiveTab('EXECUTIVE')}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-800 cursor-pointer whitespace-nowrap min-h-[30px]"
-              >
-                <span
-                  className={`w-2 h-2 rounded-full ${
-                    executiveStream.streamState === 'live' ? 'bg-emerald-500' : 'bg-amber-500'
-                  }`}
-                  aria-hidden="true"
-                />
-                <span>Executive Live</span>
-              </button>
-            )}
-
-            {isCloudMode &&
-              activeOrg &&
-              (activeOrg.role === 'CEO_EXECUTIVE' || activeOrg.role === 'ORG_ADMIN') &&
-              activeTab !== 'EXECUTIVE' && (
-                <button
-                  type="button"
-                  onClick={() => setExecutiveSafeMode((v) => !v)}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-xs font-semibold cursor-pointer whitespace-nowrap min-h-[30px] ${
-                    executiveSafeMode
-                      ? 'border-amber-300 bg-amber-50 text-amber-900'
-                      : 'border-emerald-300 bg-emerald-50 text-emerald-900'
-                  }`}
-                >
-                  {executiveSafeMode ? (
-                    <>
-                      <Lock className="w-3 h-3" />
-                      <span>Safe Browse</span>
-                    </>
-                  ) : (
-                    <>
-                      <Unlock className="w-3 h-3" />
-                      <span>Edit Mode</span>
-                    </>
-                  )}
-                </button>
-              )}
-
-            {pendingOutboxCount > 0 && isCloudMode && (
-              <button
-                type="button"
-                onClick={handleFlushOfflineOutbox}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-amber-300 bg-amber-50 text-amber-900 text-xs font-semibold cursor-pointer whitespace-nowrap min-h-[30px]"
-              >
-                <span>{pendingOutboxCount} Offline Queued · Sync</span>
-              </button>
-            )}
-
             <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-200/80">
               <button
                 type="button"
@@ -2049,64 +1406,6 @@ export default function App() {
             </div>
           </div>
         </div>
-
-        {/* Expired License or Optimistic Concurrency Conflict Banners */}
-        {isCloudMode && activeOrg?.licenseExpired && (
-          <div className="no-print border-b border-red-200 bg-red-50 px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs text-red-900">
-            <div className="flex items-center gap-2 font-medium">
-              <ShieldAlert className="w-4 h-4 shrink-0" />
-              <span>
-                Your organization license has expired. Editing is paused until an Organization Admin
-                applies a renewed signed license key.
-              </span>
-            </div>
-            {activeOrg.role === 'ORG_ADMIN' && (
-              <button
-                type="button"
-                onClick={() => setActiveTab('ORG_ADMIN')}
-                className="px-3 py-1 rounded-md bg-red-700 hover:bg-red-800 text-white font-semibold cursor-pointer"
-              >
-                Apply License Key
-              </button>
-            )}
-          </div>
-        )}
-
-        {syncConflict && isCloudMode && activeOrgId && (
-          <div className="no-print border-b border-amber-300 bg-amber-50 px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-950">
-            <span>{syncConflict.message}</span>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setJobs((prev) =>
-                    prev.map((j) => (j.id === syncConflict.jobId ? syncConflict.serverJob : j))
-                  );
-                  setSyncConflict(null);
-                  showToast('Loaded latest server version of the job.');
-                }}
-                className="px-3 py-1 rounded-md border border-amber-400 bg-white hover:bg-amber-100 font-semibold cursor-pointer"
-              >
-                Load Server Latest
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  queueCloudJobSync(syncConflict.localJob, {
-                    immediate: true,
-                    forceOverwrite: true,
-                    auditReason: 'Resolved conflict keeping local draft',
-                  });
-                  setSyncConflict(null);
-                  showToast('Saved your local draft to the cloud workspace.');
-                }}
-                className="px-3 py-1 rounded-md bg-amber-700 hover:bg-amber-800 text-white font-semibold cursor-pointer"
-              >
-                Keep My Draft
-              </button>
-            </div>
-          </div>
-        )}
 
         {/* iPad Quick Document Selector Strip when viewing Trade Documents */}
         {platformMode === 'ipad' && isDocTab(activeTab) && (
@@ -2138,47 +1437,6 @@ export default function App() {
 
         {/* Active Viewport Content */}
         <main className={`flex-1 p-4 sm:p-6 max-w-[1440px] w-full mx-auto ${platformMode === 'ipad' ? 'pb-24' : ''}`}>
-          {workspaceLoading && (
-            <div className="mb-4 rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-xs text-slate-600">
-              Synchronizing organization workspace...
-            </div>
-          )}
-
-          {activeTab === 'EXECUTIVE' && isCloudMode && activeOrg && (
-            <ExecutiveLiveView
-              snapshot={executiveStream.snapshot}
-              loading={executiveStream.loading}
-              error={executiveStream.error}
-              streamState={executiveStream.streamState}
-              lastPulseAt={executiveStream.lastPulseAt}
-              role={activeOrg.role}
-              executiveSafeMode={executiveSafeMode}
-              onToggleSafeMode={() => setExecutiveSafeMode((v) => !v)}
-              onRefreshSnapshot={executiveStream.refreshSnapshot}
-              onOpenJobInFullApp={(jobId, tab) => {
-                handleSelectJobAndTab(jobId, tab);
-              }}
-              onOpenOrgSeats={() => setActiveTab('ORG_ADMIN')}
-              onNotify={showToast}
-            />
-          )}
-
-          {activeTab === 'ORG_ADMIN' && isCloudMode && activeOrg && (
-            <OrgAdminView
-              organization={activeOrg}
-              offlineLease={offlineLease}
-              pendingOutboxCount={pendingOutboxCount}
-              onSyncNow={handleFlushOfflineOutbox}
-              onWorkspaceReloaded={async () => {
-                await bootstrapSession();
-              }}
-              onNotify={showToast}
-            />
-          )}
-
-          {activeTab === 'VENDOR_LICENSES' && authUser?.isVendorAdmin && (
-            <VendorLicenseConsoleView onNotify={showToast} />
-          )}
 
           {activeTab === 'TRACKER' && (
             <JobTrackerDashboard
@@ -2201,6 +1459,8 @@ export default function App() {
               company={company}
               theme={theme}
               onUpdateRfq={handleUpdateRfq}
+              onUpdateItem={handleUpdateItem}
+              onAddRows={handleAddJobRows}
               onFillEmptyRows={handleFillEmptyRows}
               onNotify={showToast}
             />
@@ -2215,6 +1475,8 @@ export default function App() {
               onUpdateSupplierQuote={handleUpdateSupplierQuote}
               onUpdateControls={handleUpdateControls}
               onUpdateItem={handleUpdateItem}
+              onAddRows={handleAddJobRows}
+              onTrimTrailingEmptyRows={handleTrimTrailingEmptyRows}
               onOpenImportFile={() => quickImportRef.current?.click()}
               onNavigateTab={setActiveTab}
               onRequestConfirm={setConfirmDialog}
@@ -2239,6 +1501,8 @@ export default function App() {
               onUpdateCustomColumns={handleUpdateCustomColumns}
               onUpdateColumnOrder={handleUpdateColumnOrder}
               onUpdateItem={handleUpdateItem}
+              onAddRows={handleAddJobRows}
+              onTrimTrailingEmptyRows={handleTrimTrailingEmptyRows}
               onIssueDocument={handleIssueDocument}
               amending={amendingJob}
               amendingPrefix={amendingJob ? amendment?.prefix ?? null : null}
@@ -2260,6 +1524,8 @@ export default function App() {
               theme={theme}
               platformMode={platformMode}
               onUpdateItem={handleUpdateItem}
+              onAddRows={handleAddJobRows}
+              onTrimTrailingEmptyRows={handleTrimTrailingEmptyRows}
               onUpdateFreight={handleUpdateFreight}
               onUpdateControls={handleUpdateControls}
               onNavigateTab={setActiveTab}
@@ -2273,6 +1539,9 @@ export default function App() {
               nextSeq={nextSeq}
               theme={theme}
               company={company}
+              lanConfig={lanConfig}
+              onUpdateLanConfig={setLanConfig}
+              onSyncLanNow={handleSyncLanNow}
               onVoidEntry={handleVoidRegistryEntry}
               onSyncRegistryEntries={handleSyncRegistry}
               onResetRegistry={handleResetRegistry}
@@ -2286,10 +1555,12 @@ export default function App() {
             <HelpView
               key={`${helpTopicId}-${helpReturnTab}`}
               initialTopicId={helpTopicId}
-              returnLabel={TAB_LABELS[helpReturnTab]}
+              returnLabel={TAB_LABELS[helpReturnTab] || 'Dashboard'}
               onBack={() => setActiveTab(helpReturnTab)}
               accentColor={theme.primary}
               accentText={theme.primaryText}
+              company={company}
+              onNotify={showToast}
             />
           )}
 

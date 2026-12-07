@@ -6,6 +6,11 @@ export interface HelpProblem {
   fix: string;
 }
 
+export interface HelpRule {
+  title: string;
+  detail: string;
+}
+
 /**
  * A numbered marker drawn on a real screenshot. `find` is the visible button,
  * field label or text on that screen. Numbers match the steps list.
@@ -33,43 +38,96 @@ export interface HelpShot {
   callouts: HelpCallout[];
 }
 
+export type HelpCategory =
+  | 'Workflow & Intake'
+  | 'Costing & Pricing'
+  | 'Trade Documents'
+  | 'Editing & Printing'
+  | 'Registry & Data';
+
 export interface HelpTopic {
   id: string;
+  category: HelpCategory;
   title: string;
   summary: string;
+  whenToUse: string;
   keywords: string[];
   /** Numbered steps. Step n matches marker n on the screenshots. */
   steps: string[];
+  rules?: HelpRule[];
   checklist?: string[];
   problems: HelpProblem[];
   shots: HelpShot[];
 }
 
+export const HELP_CATEGORIES: HelpCategory[] = [
+  'Workflow & Intake',
+  'Costing & Pricing',
+  'Trade Documents',
+  'Editing & Printing',
+  'Registry & Data',
+];
+
 export const HELP_TOPICS: HelpTopic[] = [
   {
     id: 'overview',
-    title: 'How the workflow fits together',
-    summary: 'Work goes from the supplier offer, through pricing, to the customer documents and shipment.',
-    keywords: ['start', 'workflow', 'stages', 'where to begin', 'getting started'],
+    category: 'Workflow & Intake',
+    title: 'How the Workflow Fits Together (Stage 1 to Delivery)',
+    summary:
+      'Every procurement job moves from RFQ intake and supplier costing to customer documents, shipment packing, and final delivery — with one shared job sequence number across all issued documents.',
+    whenToUse:
+      'Start a new deal via "New Blank Job" in the left sidebar or "Open .xlsx / .pdf" in the top bar. Complete Internal Costing first, set master client terms on Quotation (QT), then issue QT → PI → PO → CI → PL → DN.',
+    keywords: ['start', 'workflow', 'stages', 'where to begin', 'getting started', 'dry run', 'sequence', 'overview'],
     steps: [
-      'Internal Quote: enter or import the supplier offer.',
-      'Price Calc: set markup, VAT and freight. Internal only.',
-      'Quotation (Master): set the end user and job controls.',
-      'Proforma Invoice: issue it when its checks pass.',
-      'Packing List: packages and weights.',
-      'Delivery Note: issue last. This completes the job.',
+      'Supplier RFQ & Internal Quote: Build your request to suppliers (manually or from an uploaded client RFQ) and record the supplier’s unit costs, currency, and commercial terms.',
+      'Price Calc (Internal): Set your item markup %, toggle fixed 5% internal VAT, choose Air or Sea freight, set Loading %, Doc Fee %, and optional Inland Transport Cost. Nothing here is shown separately to the customer.',
+      'Quotation (Master): Select the End User (Client), enter RFQ / Tender Ref., verify currency, incoterm, destination, and payment terms. Issuing QT claims this job’s permanent sequence number (e.g. QT-GG-001-2026).',
+      'Proforma Invoice (PI): Shares QT’s sequence number automatically (PI-GG-001-2026). Verify totals and issue when ready.',
+      'Supplier PO & Commercial Invoice (CI): Once the client’s PO arrives, confirm it on PO/CI, verify Supplier PO costs and CI customer totals, and issue both.',
+      'Packing List (PL) & Delivery Note (DN): Confirm supplier payment and supplier packing list, enter Carton No. and Gross Wt (KG) on PL, and issue PL to auto-populate DN. Issuing DN marks the job Delivered.',
+    ],
+    rules: [
+      {
+        title: 'One Job = One Sequence Number',
+        detail:
+          'Whichever trade document you issue first claims the next sequential number from the Master Registry (e.g. #001). Every subsequent document in the same job (PI, PO, CI, PL, DN) reuses #001 automatically.',
+      },
+      {
+        title: 'How Blocking Works (3 Protection Levels)',
+        detail:
+          'Level 1 — Stage Checklists (Non-Blocking): Optional collapsible banners at the top of PI/PO/CI/PL/DN never stop dry runs. Level 2 — Mandatory Field Blocks (Hard Block on Issue): Clicking Issue stops with red bullet errors if Client/Supplier, Description, UoM, Qty, Supplier Cost, Air Box L×W×H, Sea Container Rate, PL Ship Date/Carton/Gross Wt, or DN Delivery Date/Transport Ref are missing. Level 3 — Post-Issue Freeze: Issued totals lock automatically until unlocked with Admin Password.',
+      },
+      {
+        title: 'Standalone + Optional LAN Sync',
+        detail:
+          'All jobs, clients, and templates save directly on this computer or iPad with zero cloud login required. If your office runs multiple PCs, enable Local LAN Registry Sync in Master Registry to share sequential document numbers (#001, #002...).',
+      },
+    ],
+    checklist: [
+      'Check the active job dropdown in the left sidebar before editing so you are in the right job.',
+      'Use Undo (Ctrl+Z) / Redo (Ctrl+Y) in the top bar — undo history is tracked separately per page.',
     ],
     problems: [
       {
-        symptom: 'I cannot find where to start.',
-        cause: 'Nothing has been entered for this job yet.',
-        fix: 'Start on Internal Quote, or import a supplier quote with "Open .xlsx / .pdf" in the top bar.',
+        symptom: 'I do not know which screen to open first on a new inquiry.',
+        cause: 'A brand-new job starts with empty item rows and default client settings.',
+        fix: 'If you already have a supplier quote (.pdf or .xlsx), click "Open .xlsx / .pdf" in the top bar. If you only have the customer’s RFQ and need to ask suppliers for prices, open Supplier RFQ first.',
+      },
+      {
+        symptom: 'All item fields and costing controls are locked / read-only.',
+        cause: 'Once any trade document (QT, PI, PO, CI, PL, or DN) is issued, figures freeze so issued totals cannot drift accidentally.',
+        fix: 'Open the issued document and click "Unlock to amend" with the admin password, or click "Duplicate as New Job" in Document Workspace to start an unlocked revision job.',
+      },
+      {
+        symptom: 'Numbers changed on one tab did not update an already-issued PDF or Excel.',
+        cause: 'Issued documents freeze their totals at issuance until amended.',
+        fix: 'Unlock and save a revision (Rev 2, Rev 3...) on the issued document, then re-download the PDF or Excel.',
       },
     ],
     shots: [
       {
         file: 'overview.jpg',
-        caption: 'The sidebar in workflow order.',
+        caption: 'Left sidebar ordered from Internal Costing through Trade Documents and Registry.',
         page: 'TRACKER',
         callouts: [
           { n: 1, find: 'Internal Quote', label: 'Supplier offer' },
@@ -84,59 +142,100 @@ export const HELP_TOPICS: HelpTopic[] = [
   },
   {
     id: 'supplierrfq',
-    title: 'Supplier RFQ (send to suppliers)',
-    summary: 'The request for quotation we send to suppliers. It is built from the end-user RFQ items and printed or exported on our letterhead. The end-user name stays hidden unless you turn it on.',
-    keywords: ['supplier rfq', 'request for quotation', 'send to supplier', 'letterhead', 'upload end user rfq'],
+    category: 'Workflow & Intake',
+    title: 'Supplier RFQ (Manual Entry or Upload Client RFQ)',
+    summary:
+      'Prepare clean Requests for Quotation to send to suppliers on company letterhead or Excel — either by typing/pasting lines manually, editing existing job rows, or importing the customer’s RFQ.',
+    whenToUse:
+      'Use before Internal Quote when requesting quotes from vendors. Populates the shared job line items (Requested Description, UoM, Qty) without exposing client pricing or the end user’s name.',
+    keywords: ['supplier rfq', 'request for quotation', 'send to supplier', 'letterhead', 'upload end user rfq', 'manual', 'fill empty rows'],
     steps: [
-      'Open Supplier RFQ (Internal Costing, before Internal Quote).',
-      'Enter the supplier name, contact, address, email and the date quotes are due.',
-      'If the items are not in yet, upload the end-user RFQ (.pdf or .xlsx) and press Fill empty rows. Rows that already have items are not changed.',
-      'Check the letter. Print / Save as PDF for the letterhead version, or Export Excel for the workbook.',
+      'Open Supplier RFQ from Internal Costing in the left sidebar.',
+      'Fill in Supplier Name, Contact, Address, Email, RFQ Number, and Response Due Date.',
+      'Populate items either by typing/pasting directly in the editable RFQ table (click "+ Add 1 Row" or "+ Add 5 Rows" for unlimited lines), OR by clicking Upload End-User RFQ (.pdf / .xlsx) and pressing "Fill empty rows".',
+      'Leave "Show End User on Supplier RFQ" turned OFF unless the supplier needs end-user clearance/certification; keeping it off protects client confidentiality.',
+      'Verify Supplier Currency, Incoterm, and Destination overrides (if blank, the job’s master settings are used), then export via Print / Save as PDF or Export Excel.',
     ],
-    checklist: ['Supplier name and email are filled in', 'Quotes-due date is set', 'End-user name is hidden unless the supplier needs it'],
+    rules: [
+      {
+        title: 'Fill Empty Rows Never Overwrites Existing Lines',
+        detail:
+          'Uploading an end-user RFQ only fills empty item rows first and automatically appends extra dynamic rows if the RFQ has more items than currently exist in the job.',
+      },
+      {
+        title: 'Unlimited Dynamic Rows',
+        detail:
+          'Jobs start with 20 rows and expand automatically when uploading or when you click + Add 1 Row / + Add 5 Rows. Both Excel exports and A4 PDF prints paginate dynamically across multiple pages.',
+      },
+    ],
+    checklist: [
+      'Supplier name and response due date are filled in.',
+      'Every requested line has a clear description, UoM, and quantity.',
+      'End-user visibility toggle matches whether you want the client name hidden or shown.',
+    ],
     problems: [
       {
-        symptom: 'Uploaded lines did not all appear',
-        cause: 'Only the empty item rows (17–36) are filled. More lines than empty rows are skipped.',
-        fix: 'Clear rows you no longer need or split the RFQ into two jobs.',
+        symptom: 'Clicking Fill empty rows did not replace my existing descriptions.',
+        cause: 'By design, Fill empty rows skips any row that already has a Requested or Offered description so your work is never erased.',
+        fix: 'Clear the rows you want replaced (select rows → Clear selected rows) before pressing Fill empty rows, or type/paste directly into the manual RFQ grid.',
+      },
+      {
+        symptom: 'Uploaded RFQ PDF extracted no lines.',
+        cause: 'The customer’s PDF is a scanned image rather than selectable text.',
+        fix: 'Type items manually in the Supplier RFQ table, or select/copy the table text with PDF OCR / iPad Live Text and paste directly into the table.',
       },
     ],
     shots: [],
   },
   {
     id: 'internalquote',
-    title: 'Internal Quote: the supplier offer',
-    summary: 'Records what the supplier offers. Costs entered here feed Price Calc.',
-    keywords: ['supplier', 'offer', 'internal quote', 'cost', 'supplier name', 'terms'],
+    category: 'Workflow & Intake',
+    title: 'Internal Quote: Recording the Supplier Offer',
+    summary:
+      'Central place to record what the supplier is offering, their exact wording, currency, lead time, and unit costs. Supplier costs entered here drive Price Calc and Supplier PO.',
+    whenToUse:
+      'Use after receiving a supplier quotation (manually or via "Import Supplier Quote"). Offered Descriptions and Supplier Unit Costs entered here feed Price Calc, QT, PI, CI, and PO.',
+    keywords: ['supplier', 'offer', 'internal quote', 'cost', 'supplier name', 'terms', 'offered description', 'uom', 'unit cost'],
     steps: [
-      'Click "Import Supplier Quote" to load a PDF or Excel quote, or enter the details by hand.',
-      'Check the supplier name.',
-      'Check the supplier currency.',
-      'Check the payment terms.',
-      'For each line, check the offered spec, UoM, qty and the supplier unit cost.',
-      'Tick rows to set the UoM or clear offers for all of them at once.',
+      'Click "Import Supplier Quote" to parse a supplier .pdf or .xlsx file automatically, or enter Supplier Name, Quote Ref., Currency, Incoterm, and Payment Terms manually.',
+      'Review Requested Description (customer wording) vs Offered Description (supplier wording we sell/order).',
+      'Enter or verify UoM, Qty, and Supplier Unit Cost for every active row. Supplier Total calculates automatically.',
+      'Use checkbox-free multi-row selection (click/drag row numbers or Shift/Ctrl-click) or cell-range drag + Ctrl+C / Ctrl+V to bulk-fill UoM, quantities, or costs quickly.',
+      'Need extra columns like Part No., HS Code, or Brand? Add up to 4 custom columns from Quotation (Master) and they appear across Internal Quote and all trade documents.',
+    ],
+    rules: [
+      {
+        title: 'Row Visibility Rule',
+        detail:
+          'A row is treated as active only when it has a description, UoM, custom field, or non-zero quantity. Costs on completely blank rows are ignored in totals.',
+      },
+      {
+        title: 'Two-Way Supplier Sync',
+        detail:
+          'Editing Supplier Name, Address, or Quote Ref. on Internal Quote automatically updates the Supplier PO header and vice versa.',
+      },
     ],
     checklist: [
-      'Supplier name is filled in.',
-      'Every line has a quantity and a supplier unit cost.',
-      'Currency matches the supplier quote.',
+      'Supplier Company Name and Quote Reference are entered.',
+      'Every active row has Qty > 0 and Supplier Unit Cost > 0.',
+      'Supplier Currency and Payment Terms match the vendor’s quote.',
     ],
     problems: [
       {
-        symptom: 'Costs do not appear in Price Calc.',
-        cause: 'The row has no supplier unit cost, or the row is empty.',
-        fix: 'Enter the unit cost on the row. Rows with no description or quantity are ignored.',
+        symptom: 'Supplier costs appear on Internal Quote but Price Calc shows 0.00.',
+        cause: 'The row has a unit cost typed in, but Description, UoM, and Qty are all blank (row is still considered empty).',
+        fix: 'Enter the Description, UoM, and Qty (> 0) on that row so it becomes an active item.',
       },
       {
-        symptom: 'The fields are greyed out.',
-        cause: 'The job has an issued document, so supplier details are locked.',
-        fix: 'Use "Unlock to amend" on the issued document, enter the admin password, and give a reason when you save the revision.',
+        symptom: 'Fields are disabled and cannot be typed into.',
+        cause: 'At least one trade document on this job has already been issued.',
+        fix: 'Open the issued document and use "Unlock to amend" with the admin password, or duplicate as a new revision job.',
       },
     ],
     shots: [
       {
         file: 'internal-quote.jpg',
-        caption: 'Internal Quote: supplier details and the item table.',
+        caption: 'Internal Quote: supplier header fields, import button, and costing table.',
         page: 'INTERNAL_QUOTE',
         callouts: [
           { n: 1, find: 'Import Supplier Quote', label: 'Load quote' },
@@ -151,53 +250,64 @@ export const HELP_TOPICS: HelpTopic[] = [
   },
   {
     id: 'importquote',
-    title: 'Importing a supplier quote (PDF or Excel)',
-    summary: 'Upload the quote, check what was read, fix anything missed, then load it into the job.',
-    keywords: ['import', 'supplier quote', 'pdf', 'xlsx', 'excel', 'column mapper', 'paste', 'scanned', 'upload'],
+    category: 'Workflow & Intake',
+    title: 'Importing a Supplier Quote (.pdf, .xlsx & Scanned PDFs)',
+    summary:
+      'Extract line items, quantities, unit prices, and supplier terms from vendor PDFs, Excel workbooks, or pasted text — then review and map columns before loading into a job.',
+    whenToUse:
+      'Click "Open .xlsx / .pdf" in the top bar (from any page) or "Import Supplier Quote" inside Internal Quote whenever a supplier sends a quote file.',
+    keywords: ['import', 'supplier quote', 'pdf', 'xlsx', 'excel', 'column mapper', 'paste', 'scanned', 'upload', 'decimal comma', 'currency'],
     steps: [
-      'Click "Open .xlsx / .pdf" in the top bar and choose the quote file.',
-      'Review Items: check the supplier details and the detected lines. Untick any line you do not want.',
-      'If lines were missed, open "Column Mapper Assistant" and assign the columns.',
-      'For a scanned PDF, copy the table, open "Paste / Split Text" and paste it.',
-      'Click "Load into" to use this job, or "Create New Job" for a separate job.',
+      'Click "Open .xlsx / .pdf" in the top bar and pick the vendor’s .pdf or .xlsx file (or an exported Grand Group workbook).',
+      'In the Review Items modal, verify the extracted Supplier Name, Currency, Incoterm, and Payment Terms, and untick any subtotal/header/unwanted rows.',
+      'If columns shifted (e.g. Part No. landed in Description or Price), open "Column Mapper Assistant" to reassign which column maps to Code, Description, UoM, Qty, and Unit Price.',
+      'For scanned/image PDFs where no text layer exists, copy the quote text from your PDF viewer (or iPad Live Text), open "Paste / Split Text", paste, and parse.',
+      'Click "Load into active job" (keeps your current job ID) or "Create New Job" to keep it separate.',
+    ],
+    rules: [
+      {
+        title: 'Smart Number Parsing',
+        detail:
+          'Both US/UK format (1,250.50) and European decimal-comma format (1.250,50 or 12,50) are recognized automatically. Currency symbols (USD, EUR, AED, €, $) are stripped cleanly.',
+      },
+      {
+        title: 'Grand Group Workbooks vs Vendor Quotes',
+        detail:
+          'Opening a previously exported GG_Job_Template.xlsx restores the full job (including Price Calc & Packing List data). Opening a Master_Registry.xlsx merges registry records directly into your Master Registry.',
+      },
     ],
     checklist: [
-      'Every line you want has a description, quantity and unit price.',
-      'Currency and incoterm are correct.',
-      'Unwanted lines are unticked.',
+      'Currency and Incoterm in the modal header match the supplier quote.',
+      'Unwanted summary, tax, or freight rows at the bottom of the quote are unticked.',
+      'Quantities and unit prices match the vendor PDF line by line.',
     ],
     problems: [
       {
-        symptom: 'A scanned PDF loads no items.',
-        cause: 'The PDF is a photo, so there is no text to read.',
-        fix: 'Copy the table from the PDF (Live Text works on iPad), paste it into "Paste / Split Text", and extract.',
+        symptom: 'Uploading a PDF opens an empty Review Items table.',
+        cause: 'The PDF is a flat scan/image with no embedded text layer.',
+        fix: 'Use OCR or iPad Live Text / Windows Snipping Tool text copy, click "Paste / Split Text" inside the import modal, paste the rows, and click Extract.',
       },
       {
-        symptom: 'A price is 100 times too high (for example 1250 instead of 12.50).',
-        cause: 'The decimal comma was read as a thousands separator.',
-        fix: 'Current versions read "12,50" as 12.50. Check the source line, and correct the price in Review Items.',
+        symptom: 'Descriptions and part codes merged into one column.',
+        cause: 'The supplier’s spreadsheet or PDF placed code and description in non-standard columns.',
+        fix: 'Open "Column Mapper Assistant" in the import dialog, manually assign the Code and Description columns, and optionally tick "Add Code as custom column".',
       },
       {
-        symptom: 'The currency is wrong.',
-        cause: 'The currency is taken from the price lines, but a quote may mention another currency elsewhere.',
-        fix: 'Change the currency in the Review Items details before loading.',
-      },
-      {
-        symptom: 'Some lines are missing.',
-        cause: 'The table layout was not recognised automatically.',
-        fix: 'Open the Column Mapper Assistant and map the columns by hand.',
+        symptom: 'Detected currency is USD when the quote is in EUR (or vice versa).',
+        cause: 'The quote mentions USD in bank notes or boilerplate even though line prices are in EUR.',
+        fix: 'Change the Currency dropdown in the Review Items header before clicking Load into job.',
       },
     ],
     shots: [
       {
         file: 'import-start.jpg',
-        caption: 'Step 1: the upload button is in the top bar.',
+        caption: 'Top bar "Open .xlsx / .pdf" works from any workspace screen.',
         page: 'FILES',
         callouts: [{ n: 1, find: 'Open .xlsx / .pdf', label: 'Upload quote' }],
       },
       {
         file: 'import-review.jpg',
-        caption: 'Steps 2 to 5: review, map, paste and load.',
+        caption: 'Review extracted items, remap columns, paste scanned text, and load into a job.',
         page: 'INTERNAL_QUOTE',
         open: 'importReview',
         callouts: [
@@ -211,50 +321,71 @@ export const HELP_TOPICS: HelpTopic[] = [
   },
   {
     id: 'pricecalc',
-    title: 'Price Calc: markup, VAT and freight',
-    summary: 'Internal costing. Sets the selling price for each line and the freight charged to the customer.',
-    keywords: ['markup', 'vat', 'freight', 'cbm', 'kg', 'price', 'margin', 'profit', 'box size', 'l w h', 'sea', 'air', 'container'],
+    category: 'Costing & Pricing',
+    title: 'Price Calc: Markup, Fixed 5% VAT, Freight, Loading & Inland Transport',
+    summary:
+      'Confidential internal costing sheet. Calculates customer Unit Prices (Col R) with optional fixed 5% internal VAT baked in, compares 10/15/18/20% scenarios, and computes Air/Sea freight including Doc Fee, Loading %, and optional Inland Transport.',
+    whenToUse:
+      'Use after Supplier Unit Costs are entered on Internal Quote. Changes here immediately update Unit Prices and Freight across QT, PI, and CI (and live Excel formulas). Never exported to customer-only documents.',
+    keywords: ['markup', 'vat', '5%', 'freight', 'cbm', 'kg', 'price', 'margin', 'profit', 'box size', 'l w h', 'sea', 'air', 'container', 'loading', 'inland', 'transport'],
     steps: [
-      'Pick the markup: a preset, or type a custom percentage.',
-      'Choose Include VAT or Remove VAT (0%).',
-      'Choose Air freight or Sea freight.',
-      'Air: enter the rate per CBM and per kg. Sea: enter the containers and the rate for each.',
-      'Enter the documentation charge and the loading charge (sea).',
-      'Enter the freight markup. It is separate from the item markup.',
-      'Enter box length, width and height (cm) for each line with boxes.',
+      'Select Active Markup % (Cell E3): tap 10%, 15%, 18%, or 20%, or type any custom percentage (0%–500%) in the Custom box.',
+      'Set Internal VAT Provision (Cell E4): click "Include VAT (5%)" to fold fixed 5% VAT directly into every customer Unit Price, or "Remove VAT (0%)" for VAT-exempt orders.',
+      'Choose Freight Method: Air freight (greater of Total CBM × Rate/CBM vs Total Gross KG × Rate/KG) or Sea freight (Container counts × Rate per container for 20\', 40\', 40\' HC).',
+      'Set Documentation Charge %, Loading Charge % (active for BOTH Air and Sea freight), and Freight Markup % (independent from item markup E3).',
+      'Optional Inland Transport Cost: toggle On/Off and enter the local trucking/pickup amount in job currency (preserved even when toggled Off).',
+      'For each row with boxes, enter Boxes, L (cm), W (cm), H (cm), and Kg/Box so CBM and Gross KG calculate accurately.',
+    ],
+    rules: [
+      {
+        title: 'Customer Unit Price Formula (Col R)',
+        detail:
+          'Unit Price = ROUND(Supplier Cost × (1 + Item Markup %) × (1 + 5% if VAT Included), 2). End-user documents (QT, PI, CI) NEVER display a separate VAT line — internal VAT is folded silently into Unit Prices.',
+      },
+      {
+        title: 'Customer Freight Formula (Air & Sea)',
+        detail:
+          'Freight Cost Subtotal = Base Freight + (Base × Doc %) + (Base × Loading %) + (Inland Transport if On). Customer Freight = ROUND(Freight Cost Subtotal × (1 + Freight Markup %), 2).',
+      },
+      {
+        title: 'Net Gross Profit (Excl. VAT)',
+        detail:
+          'Net Gross Profit = Goods Revenue Excl. VAT − Total Supplier Cost + Freight Markup Amount. Embedded 5% VAT is treated strictly as pass-through and never inflates profit.',
+      },
     ],
     checklist: [
-      'Each line with boxes has a full box size (L, W and H).',
-      'Markup and VAT are the ones agreed for this job.',
-      'Sea freight has at least one container with a rate.',
+      'Include VAT (5%) vs Remove VAT (0%) matches the job’s tax treatment.',
+      'Air freight: every row with Boxes > 0 has L, W, and H (cm) entered.',
+      'Sea freight: at least one container type has Count > 0 and Rate > 0.',
+      'Inland transport toggle is On only if you intend to add local transport cost.',
     ],
     problems: [
       {
-        symptom: 'Freight is zero or too low.',
-        cause: 'Lines have boxes but no box size, so there is no CBM to charge on.',
-        fix: 'Enter the box length, width and height for those lines. Issuing a quotation or invoice is blocked until they are complete.',
+        symptom: 'Issuing QT, PI, or CI is blocked with a box dimensions warning.',
+        cause: 'In Air freight mode, a row has Boxes > 0 but L, W, or H is missing, which would silently compute 0 CBM and undercharge freight.',
+        fix: 'Enter all three box dimensions (L, W, H in cm) on Price Calc for that row, or clear Boxes if not packed yet.',
       },
       {
-        symptom: 'Issuing is blocked for sea freight.',
-        cause: 'Sea freight is selected but no container has a count and a rate.',
-        fix: 'Enter the number of containers and the rate for at least one container type.',
+        symptom: 'Loading charge still appears when Air freight is selected.',
+        cause: 'Loading Charge % is active for both Air and Sea freight.',
+        fix: 'If an air shipment has no loading charge, simply set Loading charge % to 0.',
       },
       {
-        symptom: 'The Price Calc fields are greyed out.',
-        cause: 'A document has been issued for this job.',
-        fix: 'Use "Unlock to amend" on the issued document and save a revision with a reason.',
+        symptom: 'Inland transport figure is greyed out.',
+        cause: 'The Inland transport toggle is set to Off.',
+        fix: 'Click "On" next to Inland transport cost to include it and edit the figure; click "Off" to exclude it without losing your typed number.',
       },
     ],
     shots: [
       {
         file: 'price-calc.jpg',
-        caption: 'Price Calc: markup, VAT and freight.',
+        caption: 'Price Calc: markup E3, fixed 5% VAT toggle E4, freight rates, loading, inland transport, and box sizing.',
         page: 'PRICE_CALC',
         zoom: 0.72,
         height: 1250,
         callouts: [
           { n: 1, find: '20%', label: 'Markup' },
-          { n: 2, find: 'Include VAT', label: 'VAT' },
+          { n: 2, find: 'Include VAT', label: 'VAT 5%' },
           { n: 3, find: 'Sea freight (containers)', label: 'Freight mode' },
           { n: 4, find: 'Rate / CBM', label: 'Air rates' },
           { n: 5, find: 'Documentation charge %', label: 'Doc & loading %' },
@@ -266,37 +397,53 @@ export const HELP_TOPICS: HelpTopic[] = [
   },
   {
     id: 'doc-qt',
-    title: 'Quotation (Master): the customer quote',
-    summary: 'The master job controls live here. Everything else (PI, CI, PL, DN) reads from this page.',
-    keywords: ['quotation', 'qt', 'quote', 'controls', 'end user', 'client', 'rfq', 'issue quotation', 'master', 'customer quote'],
+    category: 'Trade Documents',
+    title: 'Quotation (Master Controls) & Dynamic Rows',
+    summary:
+      'Master control hub for the job. End user, currency, incoterm, destination, payment terms, custom columns, remarks, and signatures set here automatically drive PI, CI, PL, and DN.',
+    whenToUse:
+      'Open Quotation (Master) after costing is ready on Price Calc. Set client details, add any extra columns or rows needed, inspect the A4 Print & Excel Preview, and issue QT first to lock the job’s sequence number.',
+    keywords: ['quotation', 'qt', 'quote', 'controls', 'end user', 'client', 'rfq', 'issue quotation', 'master', 'custom columns', 'remarks', 'signature'],
     steps: [
-      'Choose the client (end user) and enter the RFQ or tender reference.',
-      'Set the currency, incoterm, destination, payment terms and lead time. These flow into every other document.',
-      'Check the unit price for each line (Col R). It comes from Price Calc.',
-      'Check the figures in "A4 Print & Excel Preview".',
-      'Click "Issue Quotation". It claims the job number and freezes the figures.',
+      'Select End User (Client) from the dropdown (or choose OTHER to type a one-off client name, contact, and address).',
+      'Enter RFQ / Tender Ref., Currency, Incoterm, Destination, Payment Terms, and Delivery Lead Time.',
+      'Manage Custom Columns (e.g. Part No., Brand, HS Code) and drag/reorder columns if needed — layout changes apply across QT, PI, PO, CI, PL, and DN.',
+      'Check Unit Price (Col R) and Total Price in the editable table; use "+ Add 1 Row" / "+ Add 5 Rows" at the bottom if the job needs more than 20 rows.',
+      'Scroll down to "A4 Print & Excel Preview", test zoom (50%–150%), verify Page 1 & continuation pages, and click "Issue Quotation" to claim the job number.',
+    ],
+    rules: [
+      {
+        title: 'Commercial & Terms Blocks Below Grand Total',
+        detail:
+          'Incoterm & Destination, Currency, RFQ/PO Ref., Payment Terms, Lead Time, Terms of Sale, and Bank Details automatically sit below the Grand Total on the final page (both in A4 Preview/PDF and Excel exports).',
+      },
+      {
+        title: 'Automatic Page Breaks',
+        detail:
+          'Page 1 holds the company header, TO: Client block, and up to ~16 standard rows. Continuation pages (Page 2+) repeat the company banner and table header row while skipping the TO: Client block.',
+      },
     ],
     checklist: [
-      'Client is selected.',
-      'Every line has a description, UoM and quantity greater than zero.',
-      'Every line has a supplier unit cost (set on Internal Quote or Price Calc).',
+      'End User / Client and RFQ Reference are filled in.',
+      'Every active row has Requested/Offered Description, UoM, Qty > 0, and Supplier Unit Cost > 0.',
+      'Incoterm, Destination, and Payment Terms match what you are quoting.',
     ],
     problems: [
       {
-        symptom: 'Issue Quotation is blocked.',
-        cause: 'A line is missing a description, UoM, quantity or supplier cost, or no client is selected.',
-        fix: 'Read the red messages above the button. Each one names the row and the field.',
+        symptom: '"Issue Quotation" is blocked with red validation messages.',
+        cause: 'A required field is empty (such as Client, UoM, Qty, Supplier Unit Cost, or Air box L×W×H).',
+        fix: 'Read each red bullet right above the Issue button — it tells you the exact row number and missing field to fill in.',
       },
       {
-        symptom: 'The unit prices are zero.',
-        cause: 'The supplier unit cost is missing on those rows.',
-        fix: 'Enter the cost on Internal Quote or Price Calc. The price follows the markup.',
+        symptom: 'Bank Details or Terms of Sale disappeared from the top of the document.',
+        cause: 'By design, Incoterm, Currency, Payment Terms, Terms of Sale, and Bank Details are placed below the Grand Total on the final page of every document.',
+        fix: 'Scroll to the bottom of the final page in A4 Print & Excel Preview (or printed PDF) to view them.',
       },
     ],
     shots: [
       {
         file: 'doc-qt.jpg',
-        caption: 'Quotation (Master): controls, prices and issue.',
+        caption: 'Quotation (Master): client controls, table, A4 preview, and Issue Quotation.',
         page: 'QT',
         zoom: 0.72,
         height: 1250,
@@ -312,35 +459,46 @@ export const HELP_TOPICS: HelpTopic[] = [
   },
   {
     id: 'doc-pi',
-    title: 'Proforma Invoice (PI): the pro forma for the client',
-    summary: 'Issued after the Quotation. Uses the same lines and figures as the Quotation.',
-    keywords: ['proforma', 'pi', 'pro forma', 'invoice', 'issue proforma', 'bank', 'trn'],
+    category: 'Trade Documents',
+    title: 'Proforma Invoice (PI)',
+    summary:
+      'Customer proforma invoice sharing the Quotation’s sequence number, line items, VAT-inclusive unit prices, customer freight line, and Grand Total, with Terms & Bank Details below Grand Total.',
+    whenToUse:
+      'Issue after Quotation (QT) when the customer requests a Proforma Invoice for advance payment or LC opening.',
+    keywords: ['proforma', 'pi', 'pro forma', 'invoice', 'issue proforma', 'bank', 'trn', 'payment terms'],
     steps: [
-      'Check that the Quotation (QT) is issued. The checklist at the top shows it.',
-      'Check the incoterm, destination, currency and payment terms. These come from the Quotation.',
-      'Check the grand total. Freight is one line, as on the Quotation.',
-      'Click "Issue Proforma Invoice". It uses the job number from the Quotation.',
+      'Check the optional Stage 2 checklist banner at the top to see whether QT has been issued (can be collapsed or skipped during dry runs).',
+      'Verify Incoterm, Destination, Currency, Payment Terms, and Bank Details below the Grand Total.',
+      'Review the A4 Print & Excel Preview (check Page 1 and any continuation pages for long item lists).',
+      'Click "Issue Proforma Invoice" to lock PI-GG-XXX-YEAR (automatically sharing QT’s sequence number), then Print / Save PDF or Export Excel.',
+    ],
+    rules: [
+      {
+        title: 'No Separate VAT Line on Customer Docs',
+        detail:
+          'PI, QT, and CI show Goods Subtotal + one Freight & Documentation line = Grand Total. Internal 5% VAT (when enabled) stays embedded inside Unit Prices.',
+      },
     ],
     checklist: [
-      'Quotation (QT) is issued first.',
-      'Payment terms and bank details are correct.',
+      'Quotation (QT) is issued (recommended so PI reuses QT’s sequence).',
+      'Company Bank Details and Payment Terms are up to date in Clients & Settings.',
     ],
     problems: [
       {
-        symptom: 'The checklist says Quotation is not issued.',
-        cause: 'The Proforma comes after the Quotation.',
-        fix: 'Issue the Quotation first. The warning dialog lets you issue the Proforma anyway if you accept the risk.',
+        symptom: 'A warning banner says QT is not issued yet.',
+        cause: 'Recommended sequence is QT first, then PI.',
+        fix: 'In office dry runs you can still review or issue PI directly, or go back to Quotation (Master) and issue QT first so PI inherits the same sequence number.',
       },
       {
-        symptom: 'The figures differ from the Quotation.',
-        cause: 'The Quotation was changed after it was issued, or Price Calc changed.',
-        fix: 'Unlock the Quotation and save a revision, or reissue from a new job. Do not edit the Proforma directly.',
+        symptom: 'PI totals do not match QT.',
+        cause: 'Price Calc or quantities were edited between issuing QT and viewing PI.',
+        fix: 'Unlock and save a revision on the earlier document so both QT and PI reflect the same frozen figures.',
       },
     ],
     shots: [
       {
         file: 'doc-pi.jpg',
-        caption: 'Proforma Invoice: checklist, terms and totals.',
+        caption: 'Proforma Invoice: optional stage banner, terms, totals, and Issue button.',
         page: 'PI',
         callouts: [
           { n: 1, find: 'Customer Quotation (QT) issued first', label: 'Quotation first' },
@@ -353,37 +511,42 @@ export const HELP_TOPICS: HelpTopic[] = [
   },
   {
     id: 'doc-po',
-    title: 'Supplier PO: the order to the supplier',
-    summary: 'Sent to the supplier. Only after the client PO is confirmed.',
+    category: 'Trade Documents',
+    title: 'Supplier Purchase Order (PO)',
+    summary:
+      'Official order sent to the supplier using confidential Supplier Unit Costs (never customer selling prices) and showing Total Order Cost.',
+    whenToUse:
+      'Use once the client confirms their Purchase Order. Enter the Client PO Ref. and issue PO to the vendor.',
     keywords: ['supplier po', 'purchase order', 'po', 'supplier order', 'client po', 'confirmed', 'total order cost'],
     steps: [
-      'Check that the Proforma Invoice (PI) is issued to the client.',
-      'Tick "PO from Client / End-User received & confirmed" once the client PO is in.',
-      'Check the supplier name, quote reference and address.',
-      'Check the unit cost and total cost for each line.',
-      'Click "Issue Supplier PO".',
+      'Enter the Client PO Ref. and tick "PO from Client / End-User received & confirmed" in the Stage 3 panel (optional during dry runs).',
+      'Verify Supplier Name, Supplier Address, and Supplier Quote Ref. (synced with Internal Quote).',
+      'Check each row’s Offered Description, UoM, Qty, and Supplier Unit Cost — the PO shows supplier cost, never customer markup or VAT.',
+      'Check the A4 Preview (Commercial/Supplier Terms appear below Total Order Cost) and click "Issue Supplier PO".',
+    ],
+    rules: [
+      {
+        title: 'Master Registry Counterparty',
+        detail:
+          'Unlike QT, PI, CI, PL, and DN (which record the Client in Master Registry), Supplier PO records the Supplier Name and Total Order Cost.',
+      },
     ],
     checklist: [
-      'Proforma Invoice is issued.',
-      'Client PO is received and confirmed (tick box on the page).',
-      'Supplier name is entered.',
+      'Supplier Name and Quote Ref. are filled in.',
+      'Every active row has Supplier Unit Cost > 0.',
+      'Client PO Ref. is entered if received.',
     ],
     problems: [
       {
-        symptom: 'Issue Supplier PO is blocked.',
-        cause: 'The supplier name is empty, or a line has no cost.',
-        fix: 'Enter the supplier name, and check the cost on each line.',
-      },
-      {
-        symptom: 'The Supplier PO is locked before the client PO is confirmed.',
-        cause: 'The checklist requires the client PO to be confirmed first.',
-        fix: 'Tick the client PO confirmation box. You can override it from the warning dialog if you have the client PO in another form.',
+        symptom: 'Issue Supplier PO is blocked mentioning Supplier Name or Unit Cost.',
+        cause: 'PO requires a Supplier Name and positive Supplier Unit Cost on every active row.',
+        fix: 'Enter the Supplier Name right on the PO header (or Internal Quote) and check Supplier Unit Cost on the flagged row.',
       },
     ],
     shots: [
       {
         file: 'doc-po.jpg',
-        caption: 'Supplier PO: supplier details, costs and issue.',
+        caption: 'Supplier PO: supplier details, unit costs, Total Order Cost, and Issue button.',
         page: 'PO',
         zoom: 0.72,
         height: 1250,
@@ -398,36 +561,35 @@ export const HELP_TOPICS: HelpTopic[] = [
   },
   {
     id: 'doc-ci',
-    title: 'Commercial Invoice (CI): the invoice for payment',
-    summary: 'The invoice the client pays against. Issued after the client PO is confirmed.',
-    keywords: ['commercial invoice', 'ci', 'invoice', 'payment', 'customer po', 'bill'],
+    category: 'Trade Documents',
+    title: 'Commercial Invoice (CI)',
+    summary:
+      'Final customer billing invoice matching Proforma Invoice pricing, freight, currency, incoterm, payment terms, and bank details for customs clearance and payment.',
+    whenToUse:
+      'Issue after Client PO confirmation and alongside or after shipment readiness so the client has the final Commercial Invoice.',
+    keywords: ['commercial invoice', 'ci', 'invoice', 'payment', 'customer po', 'bill', 'customs'],
     steps: [
-      'Check the customer PO reference (RFQ / Customer PO).',
-      'Check the payment terms. They come from the Quotation.',
-      'Check the grand total matches the Proforma Invoice.',
-      'Click "Issue Commercial Invoice" once the client PO is confirmed.',
+      'Verify the Customer PO Ref. is filled in so it prints on the Commercial Invoice.',
+      'Confirm Grand Total, Goods Subtotal, and Freight match the Proforma Invoice.',
+      'Check Incoterm, Destination, Payment Terms, and Bank Details below the Grand Total.',
+      'Click "Issue Commercial Invoice", then Print / Save PDF or Export Excel.',
     ],
     checklist: [
-      'Client PO is confirmed.',
-      'Customer PO reference is entered.',
-      'Totals match the Proforma Invoice.',
+      'Customer PO Ref. is populated.',
+      'Totals agree with Proforma Invoice (PI).',
+      'Incoterm & Destination match shipping documents.',
     ],
     problems: [
       {
-        symptom: 'Issue Commercial Invoice is blocked.',
-        cause: 'The client PO has not been confirmed on this job.',
-        fix: 'Confirm the client PO first, then issue the invoice.',
-      },
-      {
-        symptom: 'The total is different from the Proforma.',
-        cause: 'The figures changed after the Proforma was issued.',
-        fix: 'Unlock the Proforma and save a revision with a reason, so the two documents agree.',
+        symptom: 'Customer PO Ref. shows "—" on the invoice.',
+        cause: 'The Customer PO Ref. field has not been filled in yet.',
+        fix: 'Type the client’s PO number in the Customer PO Ref. field on PO, CI, or QT.',
       },
     ],
     shots: [
       {
         file: 'doc-ci.jpg',
-        caption: 'Commercial Invoice: references, terms and totals.',
+        caption: 'Commercial Invoice: references, payment terms below totals, and Issue button.',
         page: 'CI',
         callouts: [
           { n: 1, find: 'RFQ / Customer PO', label: 'Customer PO' },
@@ -440,38 +602,48 @@ export const HELP_TOPICS: HelpTopic[] = [
   },
   {
     id: 'doc-pl',
-    title: 'Packing List (PL): packages and weights',
-    summary: 'Lists every package. Issuing it fills in the Delivery Note.',
-    keywords: ['packing list', 'pl', 'packages', 'carton', 'cartons', 'weight', 'gross', 'net', 'ship date', 'supplier paid'],
+    category: 'Trade Documents',
+    title: 'Packing List (PL)',
+    summary:
+      'Itemized carton breakdown, dimensions (from Price Calc), net weights, and gross weights. Issuing PL automatically carries package weights and cartons forward to Delivery Note (DN).',
+    whenToUse:
+      'Use once the supplier provides packing details and shipment date. Required before issuing Delivery Note.',
+    keywords: ['packing list', 'pl', 'packages', 'carton', 'cartons', 'weight', 'gross', 'net', 'ship date', 'supplier paid', 'port of loading'],
     steps: [
-      'Tick "Payment Completed to Supplier" once the supplier is paid.',
-      'Tick "Supplier Packing List Received" once the supplier packing list is in.',
-      'Enter the ship date and check the port of loading.',
-      'Check the packages for each line (boxes and L × W × H). Packages come from Price Calc.',
-      'Enter the carton number for each line, and check the gross weight.',
-      'Click "Issue Packing List". This fills in the Delivery Note.',
+      'Optionally confirm "1. Payment Completed to Supplier" and "2. Supplier Packing List Received" in the Stage 4 checklist.',
+      'Enter Ship Date and verify Port of Loading (stored below the Totals block on the final page).',
+      'Check the Packages column (Boxes & L×W×H pulled from Price Calc).',
+      'Enter Carton No., Net Wt (KG), and Gross Wt (KG) for every active row (use cell drag + Ctrl+C / Ctrl+V to fill carton numbers quickly).',
+      'Click "Issue Packing List" — this freezes PL and populates Delivery Note (DN) weights and delivery date.',
+    ],
+    rules: [
+      {
+        title: 'Where Package Sizes Come From',
+        detail:
+          'Boxes and L × W × H (cm) shown on PL and DN come directly from Price Calc so dimensions stay consistent across freight costing and customs packing.',
+      },
     ],
     checklist: [
-      'Supplier payment and supplier packing list are both confirmed.',
-      'Every line has a carton number and gross weight greater than zero.',
-      'Ship date is entered.',
+      'Ship Date is entered.',
+      'Every active row has a Carton No. and Gross Wt (KG) > 0.',
+      'Total cartons and weights match the supplier’s packing list.',
     ],
     problems: [
       {
-        symptom: 'The packages show "—" or no size.',
-        cause: 'Boxes or box size were not entered on Price Calc.',
-        fix: 'Enter the boxes and L × W × H on Price Calc. Packages are shown here as they are entered there.',
+        symptom: 'Issue Packing List is blocked even though descriptions and quantities exist.',
+        cause: 'PL requires Ship Date plus Carton No. and Gross Wt (KG) > 0 on every active item row.',
+        fix: 'Enter Ship Date and fill in Carton No. and Gross Wt (KG) for the row numbers listed in the red error banner.',
       },
       {
-        symptom: 'Issue Packing List is blocked.',
-        cause: 'A line has no carton number or gross weight, or the ship date is empty.',
-        fix: 'Read the red messages. Each names the row and the field.',
+        symptom: 'Package dimensions show "—".',
+        cause: 'Boxes or L / W / H (cm) were left blank on Price Calc.',
+        fix: 'Open Price Calc and enter Boxes, L, W, and H on the corresponding rows.',
       },
     ],
     shots: [
       {
         file: 'doc-pl.jpg',
-        caption: 'Packing List: confirmations, packages, cartons and issue.',
+        caption: 'Packing List: confirmations, packages from Price Calc, Carton No., weights, and Issue button.',
         page: 'PL',
         callouts: [
           { n: 1, find: '1. Payment Completed to Supplier', label: 'Paid' },
@@ -485,41 +657,46 @@ export const HELP_TOPICS: HelpTopic[] = [
   },
   {
     id: 'doc-dn',
-    title: 'Delivery Note (DN): delivery, and completing the job',
-    summary: 'Confirms what was delivered. Issuing it completes the job.',
+    category: 'Trade Documents',
+    title: 'Delivery Note (DN) & Completing the Job',
+    summary:
+      'Final handover document confirming delivered quantities, cartons, weights, and transport reference. Issuing DN marks the job 100% Delivered.',
+    whenToUse:
+      'Issue after Packing List when goods are dispatched or handed over to the client/carrier.',
     keywords: ['delivery note', 'dn', 'delivery', 'transport', 'received', 'complete', 'completed', 'job complete'],
     steps: [
-      'Check the packages and cartons. They are filled in from the Packing List.',
-      'Enter the delivery date.',
-      'Enter the transport reference (truck, bill of lading or container number).',
-      'Enter who received the goods, if you have it.',
-      'Click "Issue Delivery Note". This completes the job.',
+      'Verify Carton No., Packages, and Weights (auto-populated from Packing List).',
+      'Enter Delivery Date and Transport Ref. (AWB, Bill of Lading, Container No., or Truck Plate).',
+      'Optionally enter Received By / Consignee Contact.',
+      'Review the A4 Preview (Delivery Date, Transport Ref., and Prepared By appear below Totals) and click "Issue Delivery Note" to complete the job.',
+    ],
+    rules: [
+      {
+        title: 'Revision Purge on Completion',
+        detail:
+          'When DN is issued and the job is marked complete, old superseded revision snapshots are trimmed to keep local browser storage fast. Export the Audit Change Log from Master Registry beforehand if you archive revision histories.',
+      },
     ],
     checklist: [
-      'Packing List is issued.',
-      'Delivery date and transport reference are entered.',
+      'Packing List (PL) has been issued.',
+      'Delivery Date and Transport Ref. are both filled in.',
     ],
     problems: [
       {
         symptom: 'Issue Delivery Note is blocked.',
-        cause: 'The delivery date or transport reference is empty.',
-        fix: 'Enter both. Each one is named in the red message.',
+        cause: 'Delivery Date or Transport Ref. is empty.',
+        fix: 'Enter both Delivery Date and Transport Ref. — both are mandatory for Delivery Note issuance.',
       },
       {
-        symptom: 'The packages are missing.',
-        cause: 'The Packing List is not issued yet, so there is nothing to copy.',
-        fix: 'Issue the Packing List first.',
-      },
-      {
-        symptom: 'I need to change the job after the Delivery Note.',
-        cause: 'Issuing the Delivery Note completes the job.',
-        fix: 'Unlock the document you need to change and save a revision with a reason. Earlier revisions are removed once the job is complete.',
+        symptom: 'Weights or Carton numbers on DN are blank.',
+        cause: 'Packing List (PL) was not issued or rows were edited without PL.',
+        fix: 'Open Packing List, verify Carton No. and Gross Wt (KG), and issue PL first (or enter values directly on DN before issuing).',
       },
     ],
     shots: [
       {
         file: 'doc-dn.jpg',
-        caption: 'Delivery Note: delivery details and issue.',
+        caption: 'Delivery Note: delivery date, transport reference, and Issue Delivery Note.',
         page: 'DN',
         callouts: [
           { n: 2, find: 'Delivery Date', label: 'Delivery date' },
@@ -530,42 +707,109 @@ export const HELP_TOPICS: HelpTopic[] = [
     ],
   },
   {
-    id: 'changing',
-    title: 'Changing an issued document',
-    summary: 'Issued figures are locked. Changes are made through a logged revision (Rev 2, Rev 3 ...).',
-    keywords: ['change', 'amend', 'revision', 'unlock', 'locked', 'password', 'change log', 'audit', 'discard', 'rev'],
+    id: 'editing-print',
+    category: 'Editing & Printing',
+    title: 'Multi-Row Selection, Excel Copy-Paste, Document Zoom & Page Breaks',
+    summary:
+      'Master keyboard/mouse shortcuts for editing tables at Excel speed, zooming trade documents cleanly without shrinking sidebars, and printing multi-page A4/Excel documents.',
+    whenToUse:
+      'Check here whenever you want to copy cells or rows across multiple rows, add extra rows, zoom a document preview, or understand how Page 1 vs Page 2+ breaks work.',
+    keywords: ['copy', 'paste', 'ctrl+c', 'ctrl+v', 'multi row', 'select rows', 'cell range', 'zoom', 'page break', 'a4', 'print', 'margin', 'pdf', 'shortcuts'],
     steps: [
-      'Click "Unlock to amend" on the issued document.',
-      'Enter the admin password and click Unlock.',
-      'Make the changes. The job stays open until you save or discard.',
-      'Click "Save as Rev N" and enter a reason (at least 5 characters).',
-      'To cancel instead, click "Discard changes".',
+      'Select Multiple Rows Without Checkboxes: click or click-and-drag down the Row number column on the left (e.g. rows 1–8), or hold Shift+Click for a range / Ctrl+Click (Cmd+Click on Mac) to toggle individual rows.',
+      'Bulk Actions on Selected Rows: use the selection bar above the table to Copy Row, Paste Row into Selected, Apply UoM, Clear Qty, or apply any single column value across all selected rows.',
+      'Excel-Style Cell Selection & Copy-Paste: click and drag across any cells in the table (in Internal Quote, Price Calc, or Document tables), press Ctrl+C (Cmd+C), select destination cell(s) or rows, and press Ctrl+V (Cmd+V).',
+      'Use Isolated Document Zoom (50%–150%): inside the A4 Print & Excel Preview header bar on any Trade Document or Supplier RFQ, click − / + or 100% to zoom ONLY the document paper without affecting the sidebar or top bar.',
+      'Print / Save PDF: click "Print / Save as PDF" for clean multi-page A4 output with Page-1-only TO: Customer details, repeating company banner & table headers on Page 2+, and Grand Total + Terms/Bank Details on the final page.',
+    ],
+    rules: [
+      {
+        title: '3 Smart Paste Modes (Ctrl+V)',
+        detail:
+          '1) Single copied cell → pastes into every cell of your selected column/rows. 2) Multiple cells copied in 1 row (e.g. Desc + UoM + Qty) → dragging down 1 column or multiple rows broadcasts the full row slice across all selected rows. 3) Multiple copied rows → tiles cleanly across larger target row selections.',
+      },
+      {
+        title: 'Page 1 vs Page 2+ Layout Rules',
+        detail:
+          'Customer TO: block (Name, Contact, Address) appears ONLY on Page 1. Every continuation page repeats the Company Letterhead Banner, Document No., and Table Header row automatically. Totals and Terms/Bank/Shipment blocks stay grouped at the end of the final page.',
+      },
+      {
+        title: 'Undo & Redo Scope',
+        detail:
+          'Ctrl+Z / Ctrl+Y (or the Undo/Redo buttons in the top bar) tracks up to 15 steps per job and per page separately — undoing on Price Calc will not undo edits made on Quotation.',
+      },
     ],
     checklist: [
-      'You have the admin password.',
-      'You have a reason for every change you save.',
+      'Use the Row number handle (leftmost column) to drag-select multiple rows.',
+      'Use Print / Save as PDF in browser print dialog with "Background graphics" enabled for colored headers.',
     ],
     problems: [
       {
-        symptom: '"Incorrect admin password."',
-        cause: 'The password does not match the one set in Clients & Settings.',
-        fix: 'Enter the password the admin set. Ask the admin to reset it in Clients & Settings if it is lost.',
+        symptom: 'Ctrl+V pasted text into only the single focused input box instead of multiple rows.',
+        cause: 'Focus was inside an active text input box when you pressed Ctrl+V, so the browser pasted into that single text box.',
+        fix: 'Drag-select the target cell range (outside active typing, or press Esc to exit text editing while keeping the range highlighted), then press Ctrl+V — or use the "Paste row into selected" / "Paste into selected" toolbar buttons.',
       },
       {
-        symptom: 'Other documents in the job still show the old totals.',
-        cause: 'Only the document you unlocked is revised.',
-        fix: 'Amend each other issued document separately if it needs the same change.',
+        symptom: 'Zooming in my browser shrinks the sidebar or hides buttons.',
+        cause: 'Browser zoom (Ctrl + / Ctrl -) scales the whole app shell.',
+        fix: 'Keep browser zoom at 100% and use the document’s built-in Zoom bar (50%–150% + Reset) right above the A4 Print & Excel Preview.',
       },
       {
-        symptom: 'Earlier revisions are gone.',
-        cause: 'Once the Delivery Note is issued, the job is complete and earlier revisions are removed to keep the file small.',
-        fix: 'Export the change log from the Master Registry before completing a job if you need the history.',
+        symptom: 'Print preview cuts off table colors or header fills.',
+        cause: 'Browser print settings have "Background graphics" turned off by default.',
+        fix: 'In the browser Print dialog, expand More Settings and enable "Background graphics".',
+      },
+    ],
+    shots: [],
+  },
+  {
+    id: 'changing',
+    category: 'Trade Documents',
+    title: 'Unlocking, Amending & Revisions (Rev 2, Rev 3...)',
+    summary:
+      'Issued figures are locked for integrity. Authorized staff can unlock with the admin password, adjust fields or prices, and save a logged revision with a mandatory reason.',
+    whenToUse:
+      'Use when an issued QT, PI, PO, CI, PL, or DN needs a correction after issuance without creating a brand-new sequence number.',
+    keywords: ['change', 'amend', 'revision', 'unlock', 'locked', 'password', 'change log', 'audit', 'discard', 'rev'],
+    steps: [
+      'Open the issued document and click "Unlock to amend".',
+      'Enter the Admin Password (configured in Clients & Settings) and click Unlock.',
+      'Make your edits across the document or Price Calc — the amber amendment bar stays visible until you save or discard.',
+      'Click "Save as Rev N" and type a clear reason (minimum 5 characters) describing what changed and why.',
+      'To back out without keeping any edits, click "Discard changes" to restore the exact previously saved snapshot.',
+    ],
+    rules: [
+      {
+        title: 'Audit Trail Entry per Field',
+        detail:
+          'Every changed field (old value → new value, timestamp, revision number, and reason) is appended to the permanent Audit Change Log exportable from Master Registry.',
+      },
+      {
+        title: 'When to Amend vs Duplicate as New Job',
+        detail:
+          'Use "Unlock to amend" to revise the same document number (e.g. QT-GG-012-2026 Rev 2). Use "Duplicate as New Job" when creating a fresh alternative quote with its own new sequence number.',
+      },
+    ],
+    checklist: [
+      'Admin password is ready.',
+      'You have a clear business reason (at least 5 characters) for the revision log.',
+    ],
+    problems: [
+      {
+        symptom: '"Incorrect admin password." when trying to unlock.',
+        cause: 'Password does not match the Admin Password saved in Clients & Settings.',
+        fix: 'Verify the password with your administrator, or check/update it under Clients & Settings (default initial password if unchanged is grandadmin — change it after first setup).',
+      },
+      {
+        symptom: 'I amended QT, but PI still shows the old frozen total in Master Registry.',
+        cause: 'Revisions apply to the specific document prefix you unlocked and saved.',
+        fix: 'Open PI (or any other already-issued document on that job) and save a matching revision there so all issued documents agree.',
       },
     ],
     shots: [
       {
         file: 'unlock.jpg',
-        caption: 'Steps 1 and 2: unlock with the admin password.',
+        caption: 'Enter the admin password to unlock an issued document for revision.',
         page: 'QT',
         issued: true,
         open: 'unlockDialog',
@@ -575,7 +819,7 @@ export const HELP_TOPICS: HelpTopic[] = [
       },
       {
         file: 'amend.jpg',
-        caption: 'Steps 4 and 5: save a revision or discard.',
+        caption: 'Save changes as Rev N with a reason, or Discard changes to revert.',
         page: 'QT',
         issued: true,
         open: 'amendMode',
@@ -588,32 +832,53 @@ export const HELP_TOPICS: HelpTopic[] = [
   },
   {
     id: 'registry',
-    title: 'Master Registry: document numbers and the change log',
-    summary: 'Every issued document number is recorded here. Numbers are never reused.',
-    keywords: ['registry', 'number', 'sequence', 'void', 'sync', 'export', 'change log', 'csv', 'excel', 'duplicate'],
+    category: 'Registry & Data',
+    title: 'Master Registry, VOID Rules & Local LAN Shared Sync',
+    summary:
+      'Permanent ledger of every issued document number, counterparty, currency, and value. Supports local standalone numbering, VOID tracking, Excel registry merge, and optional office LAN shared server sync.',
+    whenToUse:
+      'Open Master Registry to check the next sequence number, retire a cancelled document number as VOID, export Audit Change Logs, or connect multiple office PCs to a shared LAN Registry server.',
+    keywords: ['registry', 'number', 'sequence', 'void', 'sync', 'export', 'change log', 'csv', 'excel', 'duplicate', 'lan', 'shared server'],
     steps: [
-      'The next available number is shown at the top. Numbers are issued in order, and only once.',
-      'To retire a number, use "Mark VOID" and give a reason. A voided number is never issued again.',
-      'Tick the boxes to choose records, then use "Export selected (.xlsx)".',
-      'Use "Change log (.csv)", "(.xlsx)" or "(.json)" to export every change to an issued document.',
-      'Sync Master_Registry.xlsx merges a registry from another computer. A VOID number stays VOID.',
+      'Check Next Job Sequence at the top (e.g. #001) — sequences increment monotonically and are never reused automatically.',
+      'To cancel an issued document number permanently, click "Mark VOID" and enter a reason. Voided numbers remain recorded and cannot be un-voided.',
+      'Select records (click/drag the Seq column) and click "Export selected (.xlsx)" for filtered reporting, or "Export Master_Registry.xlsx" for the complete Master Registry.',
+      'Click "Change log (.csv)", "(.xlsx)", or "(.json)" to export the field-by-field revision audit trail.',
+      'Host PC LAN Setup (for multi-PC offices): Run "npm run build" then "npm run start" on 1 Host PC, allow TCP port 3000 in Windows Firewall, and find its LAN IP via ipconfig/ifconfig (e.g. 192.168.1.50).',
+      'Staff PC LAN Setup: Open Master Registry on each office PC → check "Enable LAN Registry Sync" → enter http://<Host-IP>:3000 → keep "Auto-sync on startup & issue" checked → click "Sync Now".',
+    ],
+    rules: [
+      {
+        title: 'VOID Status Always Wins',
+        detail:
+          'When merging Master_Registry.xlsx files or syncing over the LAN server, any number marked VOID on any PC permanently stays VOID across all copies so retired numbers can never reappear.',
+      },
+      {
+        title: 'What Syncs Over LAN vs What Stays Local',
+        detail:
+          'LAN Sync shares ONLY the Master Registry ledger (sequences, Doc Nos., client/supplier, amount, and VOID status stored in data/local-registry.json on the Host PC). Full job line items & drafts stay local on each PC (transfer jobs via .xlsx export). If Host PC is offline, PCs keep issuing locally without blocking and reconcile on next Sync.',
+      },
+    ],
+    checklist: [
+      'Before resetting the registry, always download a JSON Backup and Export Registry .xlsx.',
+      'On multi-PC LAN setups, verify every workstation points to the exact same LAN server IP and port.',
     ],
     problems: [
       {
-        symptom: 'Two computers issued the same number.',
-        cause: 'Each computer keeps its own registry. The app cannot see the other computer\'s numbers.',
-        fix: 'Sync Master_Registry.xlsx between the computers and resolve the duplicate by voiding one of them.',
+        symptom: 'Two standalone PCs accidentally issued the same sequence number.',
+        cause: 'LAN Registry Sync was disabled or both PCs worked offline separately.',
+        fix: 'Export Master_Registry.xlsx from PC A and sync it onto PC B (or enable LAN Registry Sync), mark the duplicate entry as VOID with a note, and re-issue a fresh job for the next sequence.',
       },
       {
-        symptom: 'The registry reset my numbering.',
-        cause: '"Reset to 0" starts again at #001.',
-        fix: 'Only reset with a backup and a clear reason. Restoring a backup keeps every number already issued.',
+        symptom: 'LAN Sync shows an error when clicking Sync Now.',
+        cause: 'The host PC running the server is unreachable, on a different subnet, or firewall blocks port 3000.',
+        fix: 'Confirm the server PC is running (`npm run start`), check its local IP (e.g. `http://192.168.x.x:3000`), and allow port 3000 in Windows Firewall on the host machine.',
       },
     ],
     shots: [
       {
         file: 'registry.jpg',
-        caption: 'Master Registry: sync, selection and the change log.',
+        caption: 'Master Registry: record selection, Audit Change Log exports, and Master_Registry.xlsx sync.',
         page: 'REGISTRY',
         callouts: [
           { n: 3, find: 'Select all records', label: 'Select records' },
@@ -625,32 +890,47 @@ export const HELP_TOPICS: HelpTopic[] = [
   },
   {
     id: 'importexport',
-    title: 'Import & Export: files and backups',
-    summary: 'Open files, export Excel and PDF documents, and make a full backup.',
-    keywords: ['export', 'backup', 'restore', 'excel', 'xlsx', 'pdf', 'json', 'download', 'open file', 'current job workbook'],
+    category: 'Registry & Data',
+    title: 'Import, Export, Backups & Storage Recovery',
+    summary:
+      'Download live-formula job workbooks (.xlsx), restore saved workbooks, sync registry spreadsheets, and create/restore complete JSON backups of all jobs, clients, and settings.',
+    whenToUse:
+      'Use Import & Export whenever transferring a job between PCs, archiving completed deals, or taking regular weekly JSON backups.',
+    keywords: ['export', 'backup', 'restore', 'excel', 'xlsx', 'pdf', 'json', 'download', 'open file', 'current job workbook', 'storage', 'ipad'],
     steps: [
-      'Open a supplier quote or job file with "Open .xlsx / .pdf" in the top bar.',
-      'Export the Current Job Workbook with "Download .xlsx". It has live formulas across the sheets.',
-      'Export the registry with "Export Registry .xlsx".',
-      'Back up everything with "Backup JSON". Keep the file somewhere safe.',
-      'Restore only from a backup you trust, with "Restore JSON". Numbers already issued are kept.',
+      'Open any supplier quote (.pdf / .xlsx) or Grand Group workbook (.xlsx) using "Open .xlsx / .pdf" in the top bar or inside Import & Export.',
+      'Click "Download .xlsx" under Current Job Workbook to export a live-formula 8-tab Excel workbook (Proforma, Internal Quote, Price Calc, QT, PO, PL, DN, CI, Controls).',
+      'Click "Export Registry .xlsx" to generate a standalone Master Registry workbook.',
+      'Click "Backup JSON" regularly to download a single snapshot file containing all jobs, registry records, company profile, custom themes, and client directory.',
+      'Use "Restore JSON" only with a trusted backup file — restored registry entries merge safely so already-issued numbers are preserved.',
+    ],
+    rules: [
+      {
+        title: 'Live-Formula Workbook vs Values-Only Issued Export',
+        detail:
+          'Current Job Workbook (.xlsx) keeps active Excel formulas linking Price Calc → PI → QT/CI/PL/DN (including page breaks, loading %, inland transport, and fixed 5% VAT). Individual document "Export Excel" from a document tab exports a protected, clean single-sheet file.',
+      },
+    ],
+    checklist: [
+      'Take a Backup JSON file before clearing old jobs or resetting browser data.',
+      'Verify Excel exports open with all dynamic rows intact (works for 20, 40, 100+ rows).',
     ],
     problems: [
       {
-        symptom: 'The download does not start on iPad.',
-        cause: 'iPad Safari uses the share sheet instead of a plain download.',
-        fix: 'Choose "Save to Files" or "Open in Excel" from the share sheet that appears.',
+        symptom: 'Exported Excel file does not download automatically on iPad.',
+        cause: 'iPadOS Safari opens a Share / Downloads prompt instead of saving silently to a Downloads folder.',
+        fix: 'Tap "Save to Files" or "Open in Excel" in the iPad Share Sheet, or check the blue down-arrow icon in Safari’s address bar.',
       },
       {
-        symptom: 'The storage warning appears.',
-        cause: 'Browser storage is nearly full, usually because of large logos.',
-        fix: 'Export a JSON backup, then remove old jobs.',
+        symptom: '"Local storage is nearly full" toast appears.',
+        cause: 'Browser localStorage (~5 MB limit) is filling up, most often from many old jobs or a high-resolution PNG logo.',
+        fix: 'Download a Backup JSON archive first, delete completed/old jobs you no longer need active, and compress your company logo image under 200 KB in Clients & Settings.',
       },
     ],
     shots: [
       {
         file: 'import-export.jpg',
-        caption: 'Import & Export: exports and backups.',
+        caption: 'Import & Export: live workbook export, registry export, and JSON backup/restore.',
         page: 'FILES',
         callouts: [
           { n: 2, find: 'Download .xlsx', label: 'Workbook' },
@@ -663,27 +943,34 @@ export const HELP_TOPICS: HelpTopic[] = [
   },
   {
     id: 'dashboard',
-    title: 'Dashboard and reports',
-    summary: 'Pipeline overview, job lifecycle matrix, and the PDF and Excel reports.',
-    keywords: ['dashboard', 'report', 'pdf', 'landscape', 'portrait', 'margin', 'pending', 'lifecycle', 'matrix', 'scope', 'select jobs'],
+    category: 'Registry & Data',
+    title: 'Dashboard, Filters & PDF / Excel Pipeline Reports',
+    summary:
+      'Track every active and completed deal across all 9 procurement stages, compare RFQ vs Tender performance, and generate A4 PDF or multi-sheet Excel management reports.',
+    whenToUse:
+      'Use Dashboard as your daily command center to jump straight into the next pending action on any job or export management summaries.',
+    keywords: ['dashboard', 'report', 'pdf', 'landscape', 'portrait', 'margin', 'pending', 'lifecycle', 'matrix', 'scope', 'select jobs', 'profit'],
     steps: [
-      'Use the scope and period controls to choose which jobs and weeks are shown.',
-      'Tick the jobs to export, or tick the top box to select all.',
-      'Click "Export selected (.xlsx)" for those jobs only.',
-      'Click "PDF Report" for the full report, then choose A4 Landscape or A4 Portrait.',
-      'Click "Excel Report" for the full report as a spreadsheet.',
+      'Adjust the Scope (Active Only vs Include Completed) and Period (Weekly / Monthly) filters at the top to focus the KPIs and charts.',
+      'Click any job row or "Next Action" button in the Job Lifecycle Matrix to jump directly to that job’s next pending document tab.',
+      'Tick individual jobs (or use "Select all jobs") and click "Export selected (.xlsx)" to export a focused report for only those deals.',
+      'Click "PDF Report" and select A4 Landscape or A4 Portrait for a formatted management report.',
+      'Click "Excel Report" to export a full Executive Summary + Job Lifecycle spreadsheet.',
+    ],
+    checklist: [
+      'Toggle "Include Completed" on if you want historical Delivery-Note-finished jobs included in PDF/Excel totals.',
     ],
     problems: [
       {
-        symptom: 'A job is missing from the report.',
-        cause: 'The report only includes jobs in the active scope, and completed jobs are hidden unless you include them.',
-        fix: 'Change the scope, or turn on "include completed".',
+        symptom: 'A finished job is missing from KPI totals or my exported report.',
+        cause: 'Completed jobs (Delivery Note issued) are excluded when "Include Completed" is turned off.',
+        fix: 'Enable "Include Completed" in the dashboard filter bar before viewing totals or exporting the report.',
       },
     ],
     shots: [
       {
         file: 'dashboard-reports.jpg',
-        caption: 'Dashboard: the full PDF and Excel reports.',
+        caption: 'Dashboard: PDF Report and Excel Report export controls.',
         page: 'TRACKER',
         callouts: [
           { n: 4, find: 'PDF Report', label: 'PDF report' },
@@ -692,7 +979,7 @@ export const HELP_TOPICS: HelpTopic[] = [
       },
       {
         file: 'dashboard.jpg',
-        caption: 'Dashboard: select jobs, then export only those.',
+        caption: 'Select specific jobs in the matrix to export only those deals.',
         page: 'TRACKER',
         open: 'selectAllJobs',
         callouts: [
@@ -704,28 +991,47 @@ export const HELP_TOPICS: HelpTopic[] = [
   },
   {
     id: 'settings',
-    title: 'Clients & Settings',
-    summary: 'End-user directory, company branding, document styles and the admin password.',
-    keywords: ['settings', 'clients', 'end user', 'logo', 'admin', 'password', 'style', 'theme', 'branding'],
+    category: 'Registry & Data',
+    title: 'Clients & Settings (End Users, Logo, Themes & Admin Password)',
+    summary:
+      'Maintain your End-User client directory & default addresses, customize company letterhead/bank details/logo, pick document color themes & fonts, and set the Admin Password.',
+    whenToUse:
+      'Configure once during initial setup, or whenever adding a new client, updating bank details/TRN, changing the admin unlock password, or switching document styling.',
+    keywords: ['settings', 'clients', 'end user', 'logo', 'admin', 'password', 'style', 'theme', 'branding', 'bank', 'font'],
     steps: [
-      'Type the end-user name, then click "Add End User".',
-      'Unlock admin settings with the admin password to change branding and styles.',
-      'Upload the company logo (PNG or JPG).',
-      'Choose the document style (v1 Executive Navy or v3 Charcoal and Amber).',
-      'Change the admin password here. It is needed to unlock issued documents.',
+      'Add End Users: enter the client name (and default delivery address) and click "Add End User" — they immediately appear in the Quotation (Master) dropdown.',
+      'Click "Unlock Admin Settings" and enter the admin password to edit protected company profile and security fields.',
+      'Upload your Company Logo (PNG or JPG under 200 KB recommended) and verify Company Name, Address, Phone, Email, TRN, and Bank Details.',
+      'Select Document Style (Executive Navy v1 or Charcoal & Amber v3) plus optional custom colors and print font.',
+      'Change the Admin Password here so only authorized personnel can unlock issued documents for revision.',
     ],
-    checklist: ['The admin password has been changed from the default.'],
+    rules: [
+      {
+        title: 'Client Address Propagation',
+        detail:
+          'Updating a client’s default address in Clients & Settings updates draft jobs assigned to that client automatically while leaving already-issued jobs untouched.',
+      },
+    ],
+    checklist: [
+      'Company Bank Details and TRN match current remittance instructions.',
+      'Admin Password has been changed from the initial setup default.',
+    ],
     problems: [
       {
-        symptom: 'The logo looks wrong on printed documents.',
-        cause: 'The image is too large or not a PNG or JPG.',
-        fix: 'Use a PNG or JPG logo of a few hundred pixels across.',
+        symptom: 'Logo looks blurry, stretched, or causes storage warnings.',
+        cause: 'Image is either tiny (<100 px) or an oversized multi-megabyte photo.',
+        fix: 'Upload a crisp transparent PNG or clean JPG around 300–600 px wide (under 200 KB).',
+      },
+      {
+        symptom: 'Newly added client does not show up on an old job.',
+        cause: 'It does appear in the End User dropdown, unless the job is already issued and locked.',
+        fix: 'Check the End User dropdown on Quotation (Master) — for an already-issued job, unlock to amend first.',
       },
     ],
     shots: [
       {
         file: 'settings.jpg',
-        caption: 'Clients & Settings: end users and admin unlock.',
+        caption: 'Clients & Settings: adding end users and unlocking admin controls.',
         page: 'STUDIO',
         callouts: [
           { n: 1, find: 'End-User Name', label: 'End-user name' },
@@ -762,13 +1068,23 @@ export function helpTopicForTab(tab: WorkspaceTab): string {
   return TAB_TOPIC[tab] ?? 'overview';
 }
 
-/** Case-insensitive search across titles, summaries, keywords and symptoms */
+/** Case-insensitive search across titles, summaries, steps, rules, keywords, and troubleshooting */
 export function searchHelpTopics(query: string): HelpTopic[] {
   const q = query.trim().toLowerCase();
   if (!q) return HELP_TOPICS;
   const words = q.split(/\s+/);
   return HELP_TOPICS.filter((t) => {
-    const haystack = [t.title, t.summary, ...t.keywords, ...t.problems.map((p) => `${p.symptom} ${p.cause}`)]
+    const haystack = [
+      t.category,
+      t.title,
+      t.summary,
+      t.whenToUse,
+      ...t.keywords,
+      ...t.steps,
+      ...(t.rules || []).map((r) => `${r.title} ${r.detail}`),
+      ...(t.checklist || []),
+      ...t.problems.map((p) => `${p.symptom} ${p.cause} ${p.fix}`),
+    ]
       .join(' ')
       .toLowerCase();
     return words.every((w) => haystack.includes(w));

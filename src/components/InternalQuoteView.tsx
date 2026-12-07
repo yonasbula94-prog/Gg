@@ -1,4 +1,4 @@
-import { RowCopyControls, pickFields } from './RowCopyControls';
+import { RowCopyControls, CellRangeBar, pickFields } from './RowCopyControls';
 import React, { useState } from 'react';
 import {
   ArrowRight,
@@ -35,6 +35,8 @@ interface InternalQuoteViewProps {
   onUpdateSupplierQuote: (patch: Partial<SupplierQuoteData>) => void;
   onUpdateControls: (patch: Partial<JobControls>) => void;
   onUpdateItem: (rowNumber: number, patch: Partial<JobItemRow>) => void;
+  onAddRows?: (count?: number) => void;
+  onTrimTrailingEmptyRows?: () => void;
   onOpenImportFile: () => void;
   onNavigateTab: (tab: WorkspaceTab) => void;
   onRequestConfirm: (req: ConfirmDialogRequest) => void;
@@ -56,6 +58,8 @@ export const InternalQuoteView: React.FC<InternalQuoteViewProps> = ({
   onUpdateSupplierQuote,
   onUpdateControls,
   onUpdateItem,
+  onAddRows,
+  onTrimTrailingEmptyRows,
   onOpenImportFile,
   onNavigateTab,
   onRequestConfirm,
@@ -102,13 +106,13 @@ export const InternalQuoteView: React.FC<InternalQuoteViewProps> = ({
   const [bulkUom, setBulkUom] = useState('');
   // Every row can be selected, including empty rows
   const itemRowIds = job.items.map((it) => it.rowNumber);
-  // Free cell-range selection. Body cells: 2 requested, 3 offered, 4 UoM, 5 qty, 6 supplier cost
+  // Free cell-range selection (checkbox column removed, # handle is col 0). Body cells: 1 requested, 2 offered, 3 UoM, 4 qty, 5 supplier cost
   const iqFieldAt: Record<number, keyof JobItemRow> = {
-    2: 'requestedDescription',
-    3: 'offeredDescription',
-    4: 'uom',
-    5: 'qty',
-    6: 'supplierUnitCost',
+    1: 'requestedDescription',
+    2: 'offeredDescription',
+    3: 'uom',
+    4: 'qty',
+    5: 'supplierUnitCost',
   };
   const cellRange = useCellRange({
     tableKey: 'internal-quote',
@@ -120,6 +124,11 @@ export const InternalQuoteView: React.FC<InternalQuoteViewProps> = ({
       return v === null || v === undefined ? '' : String(v);
     },
     writeCell: (rn, field, text) => {
+      if (field === 'uom') {
+        const match = UOM_OPTIONS.find((u) => u.toLowerCase() === text.trim().toLowerCase());
+        onUpdateItem(rn, { uom: match || text.trim() });
+        return;
+      }
       const value = field === 'qty' || field === 'supplierUnitCost' ? parseFlexibleNumber(text) : text;
       onUpdateItem(rn, { [field]: value } as Partial<JobItemRow>);
     },
@@ -350,10 +359,10 @@ export const InternalQuoteView: React.FC<InternalQuoteViewProps> = ({
             <h3 className="text-sm font-semibold text-slate-900">
               Supplier Offered Items &amp; Net Unit Costs
             </h3>
-            <HelpTip text="Every item and supplier unit cost entered here flows straight into Price Calc (Rows 17–36) to compute selling prices, margins, and freight." />
+            <HelpTip text="Every item and supplier unit cost entered here flows straight into Price Calc to compute selling prices, margins, and freight. Click or drag the # column to multi-select rows without checkboxes." />
           </div>
-          <div className="flex items-center gap-4 text-xs font-mono-tabular text-slate-600">
-            <span>{filledCount} / 20 Active Lines</span>
+          <div className="flex flex-wrap items-center gap-3 text-xs font-mono-tabular text-slate-600">
+            <span>{filledCount} / {job.items.length} Active Lines</span>
             <span>·</span>
             <span className="font-semibold text-slate-900">
               Total Supplier Cost: {formatMoney(calc.totalSupplierCost, curr)}
@@ -370,7 +379,7 @@ export const InternalQuoteView: React.FC<InternalQuoteViewProps> = ({
               disabled={locked}
               readRow={(rn) =>
                 pickFields(job.items.find((i) => i.rowNumber === rn), [
-                  'requestedDescription', 'offeredDescription', 'uom', 'qty', 'customFields',
+                  'requestedDescription', 'offeredDescription', 'uom', 'qty', 'supplierUnitCost', 'customFields',
                 ])
               }
               onPaste={(rows) => rows.forEach((r) => onUpdateItem(r.rowNumber, r.fields))}
@@ -386,7 +395,8 @@ export const InternalQuoteView: React.FC<InternalQuoteViewProps> = ({
               rowIds={rowSel.selected}
               fields={[
                 { key: 'offeredDescription', label: 'Offered spec', parse: (raw: string) => raw },
-                { key: 'uom', label: 'UoM', parse: (raw: string) => raw },
+                { key: 'requestedDescription', label: 'Requested item', parse: (raw: string) => raw },
+                { key: 'uom', label: 'UoM', parse: (raw: string) => UOM_OPTIONS.find((u) => u.toLowerCase() === raw.trim().toLowerCase()) || raw.trim() },
                 { key: 'qty', label: 'Qty', parse: (raw: string) => parseFlexibleNumber(raw) ?? undefined },
                 { key: 'supplierUnitCost', label: 'Supplier cost', parse: (raw: string) => parseFlexibleNumber(raw) ?? undefined },
               ]}
@@ -396,14 +406,30 @@ export const InternalQuoteView: React.FC<InternalQuoteViewProps> = ({
           </div>
         )}
 
+        <CellRangeBar
+          cellCount={cellRange.cellCount}
+          selRows={cellRange.selRows}
+          selCols={cellRange.selCols}
+          copiedClip={cellRange.copiedClip}
+          selectedRowCount={rowSel.count}
+          disabled={locked}
+          onCopy={cellRange.copy}
+          onPaste={cellRange.paste}
+          onPasteIntoSelectedRows={() => cellRange.pasteIntoRows(rowSel.selected)}
+          onClear={cellRange.clear}
+        />
+
         <div className="overflow-x-auto sheet-scroll">
           <table className="w-full border-collapse text-xs" data-range-table="internal-quote">
             <thead>
               <tr style={{ backgroundColor: theme.primary, color: theme.primaryText }}>
-                <th className="py-2.5 px-2 text-center w-8">
-                  <input type="checkbox" aria-label="Select all rows" disabled={itemRowIds.length === 0 || locked} checked={rowSel.allChecked(itemRowIds)} onChange={() => rowSel.toggleAll(itemRowIds)} />
+                <th
+                  onClick={() => !locked && rowSel.toggleAll(itemRowIds)}
+                  title="Click to select/deselect all rows. Click or drag any # cell below for multi-row selection."
+                  className="py-2.5 px-2.5 text-center font-semibold w-12 select-none cursor-pointer hover:opacity-85"
+                >
+                  #
                 </th>
-                <th className="py-2.5 px-2.5 text-center font-semibold w-10">#</th>
                 <th className="py-2.5 px-3 text-left font-semibold min-w-[210px]">
                   Client Requested Item
                 </th>
@@ -425,31 +451,40 @@ export const InternalQuoteView: React.FC<InternalQuoteViewProps> = ({
               {job.items.map((item, idx) => {
                 const comp = calc.rows[idx];
                 const isAlt = idx % 2 === 1;
+                const isRowSelected = rowSel.has(item.rowNumber);
                 return (
                   <tr
                     key={item.rowNumber}
-                    style={isAlt ? { backgroundColor: theme.zebraRow } : undefined}
-                    className="hover:bg-slate-50/70"
+                    style={
+                      isRowSelected
+                        ? { backgroundColor: '#eff6ff' }
+                        : isAlt
+                        ? { backgroundColor: theme.zebraRow }
+                        : undefined
+                    }
+                    className={`hover:bg-slate-50/70 ${
+                      isRowSelected ? 'ring-1 ring-inset ring-blue-300' : ''
+                    }`}
                     onMouseEnter={() => rowSel.dragOver(item.rowNumber)}
                     onMouseDown={(e) => {
                       const td = (e.target as HTMLElement).closest('td');
-                      if (td) cellRange.onCellDown(item.rowNumber, td.cellIndex, e);
+                      if (td && td.cellIndex > 0) cellRange.onCellDown(item.rowNumber, td.cellIndex, e);
                     }}
                     onMouseOver={(e) => {
                       const td = (e.target as HTMLElement).closest('td');
-                      if (td) cellRange.onCellOver(item.rowNumber, td.cellIndex);
+                      if (td && td.cellIndex > 0) cellRange.onCellOver(item.rowNumber, td.cellIndex);
                     }}
                     data-row-number={item.rowNumber}
                   >
                     <td
-                      className="py-1.5 px-2 text-center select-none"
                       onMouseDown={(e) => {
-                        if (e.button === 0 && !locked) rowSel.beginDrag(item.rowNumber, itemRowIds);
+                        if (!locked) rowSel.handleSelectMouseDown(item.rowNumber, itemRowIds, e);
                       }}
+                      title="Click, Shift+Click, or drag across row numbers to multi-select"
+                      className={`py-1.5 px-2 text-center font-mono-tabular select-none cursor-pointer ${
+                        isRowSelected ? 'bg-blue-600 text-white font-semibold' : 'text-slate-500 hover:bg-slate-100'
+                      }`}
                     >
-                      <input type="checkbox" aria-label={`Select row ${item.rowNumber}`} disabled={locked} checked={rowSel.has(item.rowNumber)} onChange={(e) => rowSel.click(item.rowNumber, itemRowIds, (e.nativeEvent as MouseEvent).shiftKey)} />
-                    </td>
-                    <td className="py-1.5 px-2 text-center font-mono-tabular text-slate-400">
                       {idx + 1}
                     </td>
                     <td className="py-1 px-1.5">
@@ -552,7 +587,7 @@ export const InternalQuoteView: React.FC<InternalQuoteViewProps> = ({
                   color: theme.primary,
                 }}
               >
-                <td colSpan={5} className="py-3 px-4 text-right text-xs uppercase tracking-wide">
+                <td colSpan={4} className="py-3 px-4 text-right text-xs uppercase tracking-wide">
                   Total Supplier Offer Cost
                 </td>
                 <td className="py-3 px-2.5 text-right font-mono-tabular">{calc.totalQty || '—'}</td>
@@ -567,6 +602,38 @@ export const InternalQuoteView: React.FC<InternalQuoteViewProps> = ({
             </tfoot>
           </table>
         </div>
+        {!locked && onAddRows && (
+          <div className="px-5 py-2.5 border-t border-slate-100 bg-slate-50/50 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-slate-500">
+              Tip: Click or drag row numbers (#) for multi-row selection, or add more rows for large schedules.
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => onAddRows(1)}
+                className="rounded-md border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                + Add 1 Row
+              </button>
+              <button
+                type="button"
+                onClick={() => onAddRows(5)}
+                className="rounded-md border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                + Add 5 Rows
+              </button>
+              {job.items.length > 20 && onTrimTrailingEmptyRows && (
+                <button
+                  type="button"
+                  onClick={onTrimTrailingEmptyRows}
+                  className="rounded-md border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-600 hover:bg-slate-100 cursor-pointer"
+                >
+                  Trim Empty Tail
+                </button>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Bottom Flow Navigation Strip */}

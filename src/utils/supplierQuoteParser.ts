@@ -331,7 +331,7 @@ export function extractItemsFromMappedTable(
   const items: ParsedQuoteItem[] = [];
   const startRow = Math.max(0, headerRowIndex + 1);
 
-  for (let r = startRow; r < rows.length && items.length < 20; r++) {
+  for (let r = startRow; r < rows.length && items.length < 500; r++) {
     const row = rows[r] || [];
     const desc = descIdx >= 0 ? (row[descIdx] || '').trim() : '';
     const code = codeIdx >= 0 ? (row[codeIdx] || '').trim() : '';
@@ -396,7 +396,7 @@ export function parseGenericSupplierXlsx(
   const allTextLines: string[] = [];
 
   for (const ws of wb.worksheets) {
-    const maxRow = Math.min(ws.rowCount || 80, 160);
+    const maxRow = Math.min(ws.rowCount || 80, 600);
     const maxCol = Math.min(ws.columnCount || 18, 24);
     const grid: string[][] = [];
     let usedCols = 0;
@@ -1069,7 +1069,7 @@ export function parsePastedSupplierQuote(
   const hasCasHint = /\bcas\b/i.test(rawText);
   const detectedCodeLabel = hasCasHint ? 'CAS No.' : 'Part No.';
 
-  for (let i = 0; i < lines.length && items.length < 20; i++) {
+  for (let i = 0; i < lines.length && items.length < 500; i++) {
     const line = lines[i];
     if (isSummaryOrNoiseRow(line)) continue;
     if (

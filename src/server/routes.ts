@@ -25,6 +25,12 @@ import {
   parseAndVerifyLicenseKey,
 } from './licensing.ts';
 import { buildExecutiveSnapshot, type AuditLogInput } from './executiveAggregator.ts';
+import {
+  getLocalRegistrySnapshot,
+  issueOnLocalRegistry,
+  syncLocalRegistry,
+  voidOnLocalRegistry,
+} from './localRegistryStore.ts';
 import { streamHub } from './streamHub.ts';
 import {
   calculateJob,
@@ -135,6 +141,8 @@ function createServerBlankJob(orgName: string, preparedBy: string): ProcurementJ
       docChargePct: 0.1,
       selectedMarkupPct: 0.2,
       mode: 'air',
+      includeInlandTransport: false,
+      inlandTransportCost: 0,
     },
     customColumns: [],
     items: Array.from({ length: 20 }, (_, i) => ({
@@ -2301,6 +2309,61 @@ export function createApiRouter(): express.Router {
       } else {
         res.end();
       }
+    }
+  });
+
+  // ===========================================================================
+  // STANDALONE LAN SHARED REGISTRY SERVER (No Cloud Auth / No Postgres Required)
+  // ===========================================================================
+  router.get('/local-registry', async (_req, res) => {
+    try {
+      const snapshot = await getLocalRegistrySnapshot();
+      res.json(snapshot);
+    } catch (err) {
+      console.error('Failed to read local registry:', err);
+      res.status(500).json({ error: 'Could not read local registry store.' });
+    }
+  });
+
+  router.post('/local-registry/sync', async (req, res) => {
+    try {
+      const incoming = Array.isArray(req.body?.entries) ? (req.body.entries as RegistryEntry[]) : [];
+      const minNext =
+        typeof req.body?.minNextSequence === 'number' ? req.body.minNextSequence : undefined;
+      const snapshot = await syncLocalRegistry(incoming, minNext);
+      res.json(snapshot);
+    } catch (err) {
+      console.error('Failed to sync local registry:', err);
+      res.status(500).json({ error: 'Could not sync local registry store.' });
+    }
+  });
+
+  router.post('/local-registry/issue', async (req, res) => {
+    try {
+      const entry = req.body?.entry as RegistryEntry | undefined;
+      if (!entry || !entry.prefix || !entry.jobId || !entry.docNumber) {
+        return res.status(400).json({ error: 'Invalid registry entry payload.' });
+      }
+      const result = await issueOnLocalRegistry(entry);
+      res.json(result);
+    } catch (err) {
+      console.error('Failed to issue on local registry:', err);
+      res.status(500).json({ error: 'Could not issue document in local registry store.' });
+    }
+  });
+
+  router.post('/local-registry/void', async (req, res) => {
+    try {
+      const docNumber = typeof req.body?.docNumber === 'string' ? req.body.docNumber : '';
+      const voidReason = typeof req.body?.voidReason === 'string' ? req.body.voidReason : '';
+      if (!docNumber) {
+        return res.status(400).json({ error: 'docNumber is required.' });
+      }
+      const result = await voidOnLocalRegistry(docNumber, voidReason);
+      res.json(result);
+    } catch (err) {
+      console.error('Failed to void on local registry:', err);
+      res.status(500).json({ error: 'Could not void document in local registry store.' });
     }
   });
 

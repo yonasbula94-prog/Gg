@@ -5,8 +5,10 @@ import {
   ArrowUpDown,
   Ban,
   FileSpreadsheet,
+  RefreshCw,
   RotateCcw,
   Search,
+  Server,
   Upload,
 } from 'lucide-react';
 import { DOC_META } from '../constants/themes';
@@ -15,6 +17,7 @@ import {
   CompanyProfile,
   ConfirmDialogRequest,
   DocPrefix,
+  LanRegistryConfig,
   RegistryEntry,
   ThemePalette,
 } from '../types/procurement';
@@ -36,6 +39,9 @@ interface RegistryViewProps {
   nextSeq: number;
   theme: ThemePalette;
   company: CompanyProfile;
+  lanConfig?: LanRegistryConfig;
+  onUpdateLanConfig?: React.Dispatch<React.SetStateAction<LanRegistryConfig>>;
+  onSyncLanNow?: (overrideCfg?: LanRegistryConfig) => Promise<void>;
   onVoidEntry: (docNumber: string, reason: string) => void;
   onSyncRegistryEntries: (entries: RegistryEntry[]) => void;
   onResetRegistry: () => void;
@@ -49,6 +55,9 @@ export const RegistryView: React.FC<RegistryViewProps> = ({
   nextSeq,
   theme,
   company,
+  lanConfig,
+  onUpdateLanConfig,
+  onSyncLanNow,
   onVoidEntry,
   onSyncRegistryEntries,
   onResetRegistry,
@@ -64,6 +73,7 @@ export const RegistryView: React.FC<RegistryViewProps> = ({
   const [voidingDoc, setVoidingDoc] = useState<string | null>(null);
   const [voidReason, setVoidReason] = useState('');
   const [exporting, setExporting] = useState(false);
+  const [syncingLan, setSyncingLan] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const handleToggleSort = (key: RegistrySortKey) => {
@@ -222,6 +232,128 @@ export const RegistryView: React.FC<RegistryViewProps> = ({
           <div className="mt-1 text-xs text-slate-500">Audit trail preserved</div>
         </div>
       </div>
+
+      {/* Optional Local/LAN Shared Registry Server Sync */}
+      {lanConfig && onUpdateLanConfig && (
+        <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <Server className="w-4 h-4 text-slate-700" />
+              <div>
+                <div className="text-xs font-semibold text-slate-900">
+                  Local LAN Shared Registry Server (Optional · Standalone by Default)
+                </div>
+                <div className="text-[11px] text-slate-500">
+                  Syncs sequential document numbers (#001, #002...) &amp; VOID status across office PCs without cloud sign-in.
+                </div>
+              </div>
+            </div>
+            <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={lanConfig.enabled}
+                onChange={(e) =>
+                  onUpdateLanConfig((prev) => ({ ...prev, enabled: e.target.checked }))
+                }
+                className="w-4 h-4 accent-slate-900 cursor-pointer"
+              />
+              <span>Enable LAN Registry Sync</span>
+            </label>
+          </div>
+
+          {lanConfig.enabled && (
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-3 pt-2 border-t border-slate-100 items-center">
+              <div className="md:col-span-6">
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                  Host PC LAN Server Address (Port 3000)
+                </label>
+                <input
+                  type="text"
+                  value={lanConfig.serverUrl}
+                  onChange={(e) =>
+                    onUpdateLanConfig((prev) => ({ ...prev, serverUrl: e.target.value }))
+                  }
+                  placeholder="http://192.168.1.50:3000"
+                  className="w-full min-h-[36px] rounded-md border border-slate-200 px-3 py-1.5 text-xs font-mono-tabular text-slate-900 focus:border-slate-900 focus:outline-none"
+                />
+              </div>
+              <div className="md:col-span-3 flex items-center pt-4">
+                <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={lanConfig.autoSync}
+                    onChange={(e) =>
+                      onUpdateLanConfig((prev) => ({ ...prev, autoSync: e.target.checked }))
+                    }
+                    className="w-4 h-4 accent-slate-900 cursor-pointer"
+                  />
+                  <span>Auto-sync on startup &amp; issue</span>
+                </label>
+              </div>
+              <div className="md:col-span-3 flex items-center justify-end gap-2 pt-3">
+                {onSyncLanNow && (
+                  <button
+                    type="button"
+                    disabled={syncingLan}
+                    onClick={async () => {
+                      setSyncingLan(true);
+                      try {
+                        await onSyncLanNow();
+                      } catch {
+                        onNotify('Could not reach LAN registry server. Operating offline locally.');
+                      } finally {
+                        setSyncingLan(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${syncingLan ? 'animate-spin' : ''}`} />
+                    <span>{syncingLan ? 'Syncing...' : 'Sync Now'}</span>
+                  </button>
+                )}
+              </div>
+              {lanConfig.lastSyncedAt && (
+                <div className="md:col-span-12 text-[11px] text-slate-500 font-mono-tabular">
+                  Last LAN Sync: {lanConfig.lastSyncedAt.replace('T', ' ').slice(0, 19)}
+                </div>
+              )}
+            </div>
+          )}
+
+          <details className="rounded-md border border-slate-100 bg-slate-50/80 px-3 py-2 text-[11px] text-slate-700">
+            <summary className="cursor-pointer font-semibold text-slate-800 select-none">
+              How LAN Sync works &amp; 3-Step Office Setup (Host PC + Staff PCs)
+            </summary>
+            <div className="mt-2.5 grid grid-cols-1 md:grid-cols-3 gap-3 text-slate-600 leading-relaxed">
+              <div className="rounded border border-slate-200 bg-white p-2.5 space-y-1">
+                <div className="font-semibold text-slate-900">1. Host PC Setup (1 PC)</div>
+                <p>
+                  Run <span className="font-mono-tabular font-semibold text-slate-800">npm run build</span> then{' '}
+                  <span className="font-mono-tabular font-semibold text-slate-800">npm run start</span> on one office PC. Allow TCP port{' '}
+                  <span className="font-mono-tabular font-semibold text-slate-800">3000</span> in Windows Firewall and note its LAN IP (e.g.{' '}
+                  <span className="font-mono-tabular">192.168.1.50</span> via <span className="font-mono-tabular">ipconfig</span>).
+                </p>
+              </div>
+              <div className="rounded border border-slate-200 bg-white p-2.5 space-y-1">
+                <div className="font-semibold text-slate-900">2. Staff PCs Connect</div>
+                <p>
+                  On each staff PC, check <strong>Enable LAN Registry Sync</strong>, type{' '}
+                  <span className="font-mono-tabular font-semibold text-slate-800">http://192.168.1.50:3000</span>, and click{' '}
+                  <strong>Sync Now</strong>. Issuing a doc claims the next atomic sequence from the Host PC&apos;s{' '}
+                  <span className="font-mono-tabular">data/local-registry.json</span>.
+                </p>
+              </div>
+              <div className="rounded border border-slate-200 bg-white p-2.5 space-y-1">
+                <div className="font-semibold text-slate-900">3. What Syncs vs Local</div>
+                <p>
+                  <strong>Syncs:</strong> document numbers, sequences, client/supplier name, amount &amp; VOID status (VOID always wins).{' '}
+                  <strong>Stays local:</strong> job line items &amp; drafts (share jobs via <span className="font-mono-tabular">.xlsx</span>). Works offline cleanly if Host is off.
+                </p>
+              </div>
+            </div>
+          </details>
+        </div>
+      )}
 
       {/* Filter, Sort & Export Controls */}
       <div className="rounded-lg border border-slate-200 bg-white p-4 flex flex-wrap items-center justify-between gap-3">
@@ -407,24 +539,25 @@ export const RegistryView: React.FC<RegistryViewProps> = ({
           <table className="w-full border-collapse text-xs">
             <thead>
               <tr style={{ backgroundColor: theme.primary, color: theme.primaryText }}>
-                <th className="py-2.5 px-2 text-center font-semibold w-8">
-                  <input
-                    type="checkbox"
-                    aria-label="Select all records"
-                    disabled={filteredKeys.length === 0}
-                    checked={rowSel.allChecked(filteredKeys)}
-                    onChange={() => rowSel.toggleAll(filteredKeys)}
-                  />
-                </th>
-                <th className="py-2.5 px-2 text-center font-semibold w-14">
-                  <button
-                    type="button"
-                    onClick={() => handleToggleSort('sequence')}
-                    className="inline-flex items-center gap-1 cursor-pointer hover:opacity-85 whitespace-nowrap"
-                  >
-                    <span>Seq</span>
-                    {renderSortIcon('sequence')}
-                  </button>
+                <th className="py-2.5 px-2 text-center font-semibold w-16 select-none">
+                  <div className="inline-flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => rowSel.toggleAll(filteredKeys)}
+                      title="Click to select or deselect all records (or click/drag # column below)"
+                      className="underline decoration-dotted cursor-pointer hover:opacity-85"
+                    >
+                      Seq
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleToggleSort('sequence')}
+                      className="cursor-pointer hover:opacity-85"
+                      aria-label="Sort by sequence"
+                    >
+                      {renderSortIcon('sequence')}
+                    </button>
+                  </div>
                 </th>
                 <th className="py-2.5 px-2.5 text-left font-semibold">
                   <button
@@ -512,21 +645,29 @@ export const RegistryView: React.FC<RegistryViewProps> = ({
               ) : (
                 filtered.map((entry, idx) => {
                   const isSupplier = entry.prefix === 'PO';
+                  const isRowSelected = rowSel.has(entry.docNumber);
                   return (
                     <tr
                       key={entry.docNumber}
-                      style={idx % 2 === 1 ? { backgroundColor: theme.zebraRow } : undefined}
-                      className="hover:bg-slate-50 transition-colors"
+                      onMouseEnter={() => rowSel.dragOver(entry.docNumber)}
+                      style={
+                        isRowSelected
+                          ? { backgroundColor: '#eff6ff' }
+                          : idx % 2 === 1
+                          ? { backgroundColor: theme.zebraRow }
+                          : undefined
+                      }
+                      className={`hover:bg-slate-50 transition-colors ${
+                        isRowSelected ? 'ring-1 ring-inset ring-blue-300' : ''
+                      }`}
                     >
-                      <td className="py-3 px-2 text-center">
-                        <input
-                          type="checkbox"
-                          aria-label={`Select ${entry.docNumber}`}
-                          checked={rowSel.has(entry.docNumber)}
-                          onChange={() => rowSel.toggle(entry.docNumber)}
-                        />
-                      </td>
-                      <td className="py-2.5 px-2 text-center font-mono-tabular text-slate-500">
+                      <td
+                        onMouseDown={(e) => rowSel.handleSelectMouseDown(entry.docNumber, filteredKeys, e)}
+                        title="Click or drag to select multiple records"
+                        className={`py-2.5 px-2 text-center font-mono-tabular select-none cursor-pointer ${
+                          isRowSelected ? 'bg-blue-600 text-white font-semibold' : 'text-slate-500 hover:bg-slate-100'
+                        }`}
+                      >
                         #{String(entry.sequence).padStart(3, '0')}
                       </td>
                       <td

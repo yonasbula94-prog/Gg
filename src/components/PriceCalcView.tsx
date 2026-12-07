@@ -3,7 +3,7 @@ import { useRowSelection } from '../hooks/useRowSelection';
 import { PasteIntoRows } from './PasteIntoRows';
 import { useCellRange } from '../hooks/useCellRange';
 import { parseFlexibleNumber as parseNumberForRange } from '../utils/supplierQuoteParser';
-import { RowCopyControls, pickFields } from './RowCopyControls';
+import { RowCopyControls, CellRangeBar, pickFields } from './RowCopyControls';
 import { parseFlexibleNumber } from '../utils/supplierQuoteParser';
 import { ArrowRight, Building2, Lock } from 'lucide-react';
 import { MARKUP_RATES } from '../constants/themes';
@@ -31,6 +31,8 @@ interface PriceCalcViewProps {
   theme: ThemePalette;
   platformMode: PlatformMode;
   onUpdateItem: (rowNumber: number, patch: Partial<JobItemRow>) => void;
+  onAddRows?: (count?: number) => void;
+  onTrimTrailingEmptyRows?: () => void;
   onUpdateFreight: (patch: Partial<FreightConfig>) => void;
   onUpdateControls: (patch: Partial<JobControls>) => void;
   onNavigateTab?: (tab: WorkspaceTab) => void;
@@ -51,6 +53,8 @@ export const PriceCalcView: React.FC<PriceCalcViewProps> = ({
   theme,
   platformMode,
   onUpdateItem,
+  onAddRows,
+  onTrimTrailingEmptyRows,
   onUpdateFreight,
   onUpdateControls,
   onNavigateTab,
@@ -61,7 +65,6 @@ export const PriceCalcView: React.FC<PriceCalcViewProps> = ({
   const isPresetMarkup = MARKUP_RATES.some((r) => Math.abs(r - activeMarkup) < 0.0001);
   const activeMarkupPctDisplay = Math.round((activeMarkup * 100 + Number.EPSILON) * 100) / 100;
   const includeVat = job.controls.includeVat !== false;
-  const vatRateDisplay = Math.round((job.controls.vatRate * 100 + Number.EPSILON) * 100) / 100;
   const effectiveVat = calc.effectiveVatRate;
   // Once any document is issued the costing is frozen: edits would change the issued totals.
   const isIssued = !amending && Object.values(job.issuedDocs).some((d) => d && !d.isVoided);
@@ -78,19 +81,24 @@ export const PriceCalcView: React.FC<PriceCalcViewProps> = ({
   const [bulkCost, setBulkCost] = useState('');
   // Every row can be selected, including empty ones (so values can be applied before the description is entered)
   const selectableRows = calc.rows.map((r) => r.rowNumber);
-  // Free cell-range selection: table cell index -> editable item field
+  // Free cell-range selection (checkbox column removed, Row handle is col 0): table cell index -> editable item field
   const priceFieldAt: Record<number, keyof JobItemRow> = {
-    4: 'boxes',
-    5: 'boxLengthCm',
-    6: 'boxWidthCm',
-    7: 'boxHeightCm',
-    9: 'kgPerBox',
-    11: 'supplierUnitCost',
+    3: 'boxes',
+    4: 'boxLengthCm',
+    5: 'boxWidthCm',
+    6: 'boxHeightCm',
+    8: 'kgPerBox',
+    10: 'supplierUnitCost',
   };
   const cellRange = useCellRange({
     tableKey: 'price-calc',
     rowOrder: calc.rows.map((r) => r.rowNumber),
     fieldAt: (ci) => (priceFieldAt[ci] ? (priceFieldAt[ci] as string) : null),
+    readFieldAt: (ci) => {
+      if (ci === 1) return 'offeredDescription';
+      if (ci === 2) return 'qty';
+      return priceFieldAt[ci] ? (priceFieldAt[ci] as string) : null;
+    },
     readCell: (rn, field) => {
       const item = job.items.find((i) => i.rowNumber === rn);
       const v = item ? (item as unknown as Record<string, unknown>)[field] : null;
@@ -246,11 +254,11 @@ export const PriceCalcView: React.FC<PriceCalcViewProps> = ({
             </div>
           </div>
 
-          {/* Internal VAT Provision (Cell E4 — Baked into Unit Price, Hidden from End User) */}
+          {/* Internal VAT Provision (Cell E4 — Fixed 5% Baked into Unit Price, Hidden from End User) */}
           <div className="lg:col-span-6 space-y-2">
             <label className="flex items-center gap-1.5 text-xs font-medium text-slate-600">
-              <span>Internal VAT Provision (Cell E4)</span>
-              <HelpTip text="Included inside every customer Unit Price (Col R) and never shown as a separate VAT line on PI, QT, or CI. Toggle Remove VAT (0%) for VAT-exempt orders." />
+              <span>Internal VAT Provision (Cell E4 · Fixed 5%)</span>
+              <HelpTip text="Fixed 5% VAT included inside every customer Unit Price (Col R) and never shown as a separate VAT line on PI, QT, or CI. Toggle Remove VAT (0%) for VAT-exempt orders." />
             </label>
             <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
               <div className="inline-flex rounded-lg bg-slate-100 p-1 shrink-0">
@@ -259,22 +267,22 @@ export const PriceCalcView: React.FC<PriceCalcViewProps> = ({
                   onClick={() =>
                     guardControls({
                       includeVat: true,
-                      vatRate: job.controls.vatRate > 0 ? job.controls.vatRate : 0.05,
+                      vatRate: 0.05,
                     })
                   }
-                  className={`px-3.5 min-h-[40px] rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`px-4 min-h-[42px] rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                     includeVat
                       ? 'text-white shadow-sm'
                       : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
                   }`}
                   style={includeVat ? { backgroundColor: theme.primary } : undefined}
                 >
-                  Include VAT
+                  Include VAT (5%)
                 </button>
                 <button
                   type="button"
-                  onClick={() => guardControls({ includeVat: false })}
-                  className={`px-3.5 min-h-[40px] rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  onClick={() => guardControls({ includeVat: false, vatRate: 0.05 })}
+                  className={`px-4 min-h-[42px] rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                     !includeVat
                       ? 'bg-slate-900 text-white shadow-sm'
                       : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
@@ -282,44 +290,6 @@ export const PriceCalcView: React.FC<PriceCalcViewProps> = ({
                 >
                   Remove VAT (0%)
                 </button>
-              </div>
-
-              <div
-                className={`flex items-center rounded-lg border px-3 min-h-[48px] transition-colors ${
-                  includeVat
-                    ? 'border-slate-300 bg-white focus-within:border-slate-900'
-                    : 'border-slate-200 bg-slate-100 opacity-60'
-                }`}
-              >
-                <span className="text-[11px] font-medium text-slate-500 mr-1.5 whitespace-nowrap">
-                  VAT Rate
-                </span>
-                <input
-                  type="number"
-                  inputMode="decimal"
-                  step="0.5"
-                  min="0"
-                  max="100"
-                  disabled={!includeVat}
-                  aria-label="Internal VAT Percentage"
-                  value={includeVat ? vatRateDisplay : 0}
-                  onChange={(e) => {
-                    const raw = e.target.value;
-                    if (raw === '') {
-                      guardControls({ vatRate: 0 });
-                      return;
-                    }
-                    const num = Number(raw);
-                    if (Number.isFinite(num) && num >= 0 && num <= 100) {
-                      guardControls({
-                        includeVat: true,
-                        vatRate: Math.round(num * 100) / 10000,
-                      });
-                    }
-                  }}
-                  className="w-16 bg-transparent text-right text-sm font-mono-tabular font-bold text-blue-700 focus:outline-none disabled:text-slate-400 disabled:cursor-not-allowed"
-                />
-                <span className="text-xs font-semibold text-slate-500 ml-1">%</span>
               </div>
             </div>
           </div>
@@ -475,7 +445,7 @@ export const PriceCalcView: React.FC<PriceCalcViewProps> = ({
         <div className="space-y-3">
           <div className="flex items-center justify-between px-1">
             <h2 className="text-sm font-semibold text-slate-900">
-              iPad Touch Costing Cards (Rows 17–36)
+              iPad Touch Costing Cards (Row 17+)
             </h2>
             <span className="text-xs font-mono-tabular text-slate-500">
               Supplier Total: {formatMoney(calc.totalSupplierCost, curr)}
@@ -499,10 +469,10 @@ export const PriceCalcView: React.FC<PriceCalcViewProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 border-b border-slate-200 bg-slate-50/70">
             <div className="flex items-center gap-2">
               <h2 className="text-sm font-semibold text-slate-900">
-                Costing &amp; Logistics Matrix (Rows 17–36)
+                Costing &amp; Logistics Matrix (Row 17+)
               </h2>
               <HelpTip
-                text={`Blue numbers are editable inputs; black numbers are live formulas. ${
+                text={`Blue numbers are editable inputs; black numbers are live formulas. Click or drag the Row column (#) to multi-select rows without checkboxes. ${
                   effectiveVat > 0
                     ? `Customer Unit Prices (Col R) include ${formatPct(effectiveVat)} internal VAT.`
                     : 'Internal VAT is currently OFF (0%).'
@@ -510,7 +480,7 @@ export const PriceCalcView: React.FC<PriceCalcViewProps> = ({
               />
             </div>
             <div className="text-xs text-slate-600 font-mono-tabular">
-              Active Items: {calc.activeRowCount} / 20 · Supplier Total: {formatMoney(calc.totalSupplierCost, curr)}
+              Active Items: {calc.activeRowCount} / {job.items.length} · Supplier Total: {formatMoney(calc.totalSupplierCost, curr)}
             </div>
           </div>
 
@@ -582,20 +552,30 @@ export const PriceCalcView: React.FC<PriceCalcViewProps> = ({
             </div>
           )}
 
+          <CellRangeBar
+            cellCount={cellRange.cellCount}
+            selRows={cellRange.selRows}
+            selCols={cellRange.selCols}
+            copiedClip={cellRange.copiedClip}
+            selectedRowCount={rowSel.count}
+            disabled={isIssued}
+            onCopy={cellRange.copy}
+            onPaste={cellRange.paste}
+            onPasteIntoSelectedRows={() => cellRange.pasteIntoRows(rowSel.selected)}
+            onClear={cellRange.clear}
+          />
+
           <div className="overflow-x-auto sheet-scroll">
             <table className="w-full border-collapse text-xs" data-range-table="price-calc">
               <thead>
                 <tr style={{ backgroundColor: theme.primary, color: theme.primaryText }}>
-                  <th className="py-2.5 px-2 text-center w-8">
-                    <input
-                      type="checkbox"
-                      aria-label="Select all rows"
-                      disabled={selectableRows.length === 0}
-                      checked={rowSel.allChecked(selectableRows)}
-                      onChange={() => rowSel.toggleAll(selectableRows)}
-                    />
+                  <th
+                    onClick={() => selectableRows.length > 0 && rowSel.toggleAll(selectableRows)}
+                    title="Click to select/deselect all rows. Click or drag any Row number below for multi-row selection."
+                    className="py-2.5 px-2.5 text-center font-semibold border-r border-white/15 w-12 select-none cursor-pointer hover:opacity-85"
+                  >
+                    Row
                   </th>
-                  <th className="py-2.5 px-2.5 text-center font-semibold border-r border-white/15 w-11">Row</th>
                   <th className="py-2.5 px-3 text-left font-semibold min-w-[150px]">Offered Description</th>
                   <th className="py-2.5 px-2 text-right font-semibold w-14">Qty</th>
                   <th className="py-2.5 px-2 text-right font-semibold min-w-[60px]">Boxes</th>
@@ -623,36 +603,38 @@ export const PriceCalcView: React.FC<PriceCalcViewProps> = ({
                 {calc.rows.map((row, idx) => {
                   const raw = job.items[idx];
                   const isInactive = row.isEmpty;
+                  const isRowSelected = rowSel.has(row.rowNumber);
                   return (
                     <tr
                       key={row.rowNumber}
                       onMouseEnter={() => rowSel.dragOver(row.rowNumber)}
                       onMouseDown={(e) => {
                         const td = (e.target as HTMLElement).closest('td');
-                        if (td) cellRange.onCellDown(row.rowNumber, td.cellIndex, e);
+                        if (td && td.cellIndex > 0) cellRange.onCellDown(row.rowNumber, td.cellIndex, e);
                       }}
                       onMouseOver={(e) => {
                         const td = (e.target as HTMLElement).closest('td');
-                        if (td) cellRange.onCellOver(row.rowNumber, td.cellIndex);
+                        if (td && td.cellIndex > 0) cellRange.onCellOver(row.rowNumber, td.cellIndex);
                       }}
                       data-row-number={row.rowNumber}
-                      className={`${isInactive ? 'opacity-50' : ''} hover:bg-slate-50/90 transition-colors`}
-                      style={!isInactive && idx % 2 === 1 ? { backgroundColor: theme.zebraRow } : undefined}
+                      className={`${isInactive && !isRowSelected ? 'opacity-50' : ''} hover:bg-slate-50/90 transition-colors ${
+                        isRowSelected ? 'ring-1 ring-inset ring-blue-300' : ''
+                      }`}
+                      style={
+                        isRowSelected
+                          ? { backgroundColor: '#eff6ff' }
+                          : !isInactive && idx % 2 === 1
+                          ? { backgroundColor: theme.zebraRow }
+                          : undefined
+                      }
                     >
                       <td
-                        className="py-1.5 px-2 text-center select-none"
-                        onMouseDown={(e) => {
-                          if (e.button === 0) rowSel.beginDrag(row.rowNumber, selectableRows);
-                        }}
+                        onMouseDown={(e) => rowSel.handleSelectMouseDown(row.rowNumber, selectableRows, e)}
+                        title="Click, Shift+Click, or drag across row numbers to multi-select"
+                        className={`py-1.5 px-2.5 text-center border-r border-slate-100 select-none cursor-pointer ${
+                          isRowSelected ? 'bg-blue-600 text-white font-semibold' : 'text-slate-500 hover:bg-slate-100'
+                        }`}
                       >
-                        <input
-                          type="checkbox"
-                          aria-label={`Select row ${row.rowNumber}`}
-                          checked={rowSel.has(row.rowNumber)}
-                          onChange={(e) => rowSel.click(row.rowNumber, selectableRows, (e.nativeEvent as MouseEvent).shiftKey)}
-                        />
-                      </td>
-                      <td className="py-1.5 px-2.5 text-center text-slate-400 border-r border-slate-100">
                         {row.rowNumber}
                       </td>
                       <td className="py-1.5 px-3 font-sans text-slate-800 max-w-[240px] truncate" title={row.offeredDescription || row.requestedDescription}>
@@ -778,8 +760,8 @@ export const PriceCalcView: React.FC<PriceCalcViewProps> = ({
                   className="font-semibold font-mono-tabular border-t-2"
                   style={{ backgroundColor: theme.totalBg, borderColor: theme.strongBorder }}
                 >
-                  <td colSpan={3} className="py-3 px-3 text-left font-sans text-slate-900">
-                    TOTALS (Rows 17–36)
+                  <td colSpan={2} className="py-3 px-3 text-left font-sans text-slate-900">
+                    TOTALS ({calc.activeRowCount} Active Items)
                   </td>
                   <td className="py-3 px-2 text-right text-slate-900">{calc.totalQty}</td>
                   <td className="py-3 px-2 text-right text-slate-900">{calc.totalBoxes}</td>
@@ -799,6 +781,38 @@ export const PriceCalcView: React.FC<PriceCalcViewProps> = ({
               </tfoot>
             </table>
           </div>
+          {!isIssued && onAddRows && (
+            <div className="px-5 py-2.5 border-t border-slate-100 bg-slate-50/50 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="text-slate-500">
+                Tip: Click or drag row numbers to multi-select rows without checkboxes.
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => onAddRows(1)}
+                  className="rounded-md border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
+                >
+                  + Add 1 Row
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onAddRows(5)}
+                  className="rounded-md border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
+                >
+                  + Add 5 Rows
+                </button>
+                {job.items.length > 20 && onTrimTrailingEmptyRows && (
+                  <button
+                    type="button"
+                    onClick={onTrimTrailingEmptyRows}
+                    className="rounded-md border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-600 hover:bg-slate-100 cursor-pointer"
+                  >
+                    Trim Empty Tail
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -812,8 +826,8 @@ export const PriceCalcView: React.FC<PriceCalcViewProps> = ({
             <HelpTip
               text={
                 calc.freightMode === 'sea'
-                  ? `Sea freight: containers × rate per container, plus the documentation charge (${formatPct(job.freight.docChargePct)}) and the loading charge (${formatPct(job.freight.loadingChargePct ?? 0.05)}). Then the freight markup (${formatPct(calc.freightMarkupPct)}).`
-                  : `Air freight: the higher of volume (CBM) or weight (gross KG), plus the documentation charge (${formatPct(job.freight.docChargePct)}). Then the freight markup (${formatPct(calc.freightMarkupPct)}).`
+                  ? `Sea freight: containers × rate per container, plus documentation (${formatPct(job.freight.docChargePct)}), loading (${formatPct(job.freight.loadingChargePct ?? 0.05)}), and optional inland transport. Then the freight markup (${formatPct(calc.freightMarkupPct)}).`
+                  : `Air freight: the higher of volume (CBM) or weight (gross KG), plus documentation (${formatPct(job.freight.docChargePct)}), loading (${formatPct(job.freight.loadingChargePct ?? 0.05)}), and optional inland transport. Then the freight markup (${formatPct(calc.freightMarkupPct)}).`
               }
             />
           </div>
@@ -866,14 +880,20 @@ export const PriceCalcView: React.FC<PriceCalcViewProps> = ({
               </span>
               <span className="text-slate-900">{formatMoney(calc.docChargeAmount, curr)}</span>
             </div>
-            {calc.freightMode === 'sea' && (
-              <div className="flex justify-between py-2">
-                <span className="font-sans text-slate-600">
-                  + Loading Charge ({formatPct(job.freight.loadingChargePct ?? 0.05)})
-                </span>
-                <span className="text-slate-900">{formatMoney(calc.loadingChargeAmount, curr)}</span>
-              </div>
-            )}
+            <div className="flex justify-between py-2">
+              <span className="font-sans text-slate-600">
+                + Loading Charge ({formatPct(job.freight.loadingChargePct ?? 0.05)})
+              </span>
+              <span className="text-slate-900">{formatMoney(calc.loadingChargeAmount, curr)}</span>
+            </div>
+            <div className="flex justify-between py-2">
+              <span className="font-sans text-slate-600">
+                + Inland Transport ({job.freight.includeInlandTransport ? 'Included' : 'Off'})
+              </span>
+              <span className={job.freight.includeInlandTransport ? 'text-slate-900' : 'text-slate-400'}>
+                {formatMoney(calc.inlandTransportAmount, curr)}
+              </span>
+            </div>
             <div className="flex justify-between py-2">
               <span className="font-sans text-slate-600">
                 + Markup on Freight ({formatPct(calc.freightMarkupPct)})

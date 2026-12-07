@@ -1,3 +1,4 @@
+import type React from 'react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 interface DragState<K> {
@@ -9,11 +10,10 @@ interface DragState<K> {
 }
 
 /**
- * Multi-row selection for tables. Rows are identified by a stable key (e.g. rowNumber).
- * - Click a checkbox to toggle one row.
- * - Shift-click selects the range from the last clicked row.
- * - Press on a checkbox and drag across rows to select (or clear) a band of rows.
- * Every row can be selected, including empty rows.
+ * Checkbox-free multi-row selection for tables.
+ * - Click or drag across the row number cell (# / Row) to toggle or sweep-select rows.
+ * - Shift+Click extends a contiguous range from the previous anchor row.
+ * - Ctrl/Cmd+Click toggles individual rows without clearing existing selections.
  */
 export function useRowSelection<K extends string | number = number>() {
   const [selected, setSelected] = useState<Set<K>>(new Set());
@@ -31,7 +31,7 @@ export function useRowSelection<K extends string | number = number>() {
     return order.slice(lo, hi + 1);
   };
 
-  /** Checkbox click. `order` lists the row keys in table order (needed for shift-click). */
+  /** Single/range click (supports shift-range). `order` lists row keys in visual order. */
   const click = useCallback((key: K, order: K[], shift: boolean) => {
     const anchor = anchorRef.current;
     if (shift && anchor !== null) {
@@ -49,7 +49,47 @@ export function useRowSelection<K extends string | number = number>() {
 
   const toggle = useCallback((key: K) => click(key, [], false), [click]);
 
-  /** Mouse down on a checkbox cell: starts a drag band. */
+  /** Mouse down on a row selection handle (# / Row cell): handles click-toggle, Shift-range, Ctrl/Cmd, and drag-sweep without checkboxes. */
+  const handleSelectMouseDown = useCallback(
+    (key: K, order: K[], e: React.MouseEvent) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+
+      if (e.shiftKey && anchorRef.current !== null) {
+        const band = rangeBetween(order, anchorRef.current, key);
+        if (e.ctrlKey || e.metaKey) {
+          setSelected((prev) => {
+            const next = new Set(prev);
+            band.forEach((k) => next.add(k));
+            return next;
+          });
+        } else {
+          setSelected(new Set(band));
+        }
+        return;
+      }
+
+      const willSelect = !selected.has(key);
+      anchorRef.current = key;
+      const baseline = new Set(selected);
+      const nextImmediate = new Set(baseline);
+      if (willSelect) nextImmediate.add(key);
+      else nextImmediate.delete(key);
+      setSelected(nextImmediate);
+
+      dragRef.current = {
+        anchor: key,
+        select: willSelect,
+        baseline,
+        order,
+        moved: false,
+      };
+    },
+    [selected]
+  );
+
+  /** Legacy helper for mouse down drag start */
   const beginDrag = useCallback(
     (key: K, order: K[]) => {
       dragRef.current = {
@@ -104,6 +144,7 @@ export function useRowSelection<K extends string | number = number>() {
     has,
     click,
     toggle,
+    handleSelectMouseDown,
     beginDrag,
     dragOver,
     toggleAll,

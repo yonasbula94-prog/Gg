@@ -17,16 +17,25 @@ async function startServer() {
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '15mb' }));
 
-  // Prevent proxy caching of authenticated API responses & allow Tauri desktop origins
+  // Prevent proxy caching of authenticated API responses & allow Tauri / LAN registry origins
   app.use('/api', (req, res, next) => {
     res.setHeader('Cache-Control', 'no-store');
     const origin = req.headers.origin;
-    if (
+    const isLanRegistryRoute = req.path.startsWith('/local-registry');
+    const isTauriOrigin =
       typeof origin === 'string' &&
       (origin === 'tauri://localhost' ||
         origin === 'http://tauri.localhost' ||
-        origin === 'https://tauri.localhost')
-    ) {
+        origin === 'https://tauri.localhost');
+    if (isLanRegistryRoute && typeof origin === 'string') {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Accept');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      if (req.method === 'OPTIONS') {
+        res.status(204).end();
+        return;
+      }
+    } else if (isTauriOrigin) {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Access-Control-Allow-Credentials', 'true');
       res.setHeader(

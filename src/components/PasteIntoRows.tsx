@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { ClipboardPaste } from 'lucide-react';
+import { getSharedGridClip } from '../hooks/useCellRange';
 
 export interface PasteField {
   key: string;
@@ -17,8 +18,8 @@ interface PasteIntoRowsProps {
 }
 
 /**
- * Copy values from Excel (or any text) and apply them to the selected rows, in order.
- * One pasted value applies to every selected row; several values go one per row.
+ * Copy values from Excel, table cells, or any text and apply them to the selected rows, in order.
+ * One pasted value applies to every selected row; multiple values go one per row.
  */
 export const PasteIntoRows: React.FC<PasteIntoRowsProps> = ({ fields, rowIds, disabled, onApply }) => {
   const [fieldKey, setFieldKey] = useState(fields[0]?.key ?? '');
@@ -31,16 +32,19 @@ export const PasteIntoRows: React.FC<PasteIntoRowsProps> = ({ fields, rowIds, di
 
   const apply = (text: string) => {
     if (!field) return;
-    const lines = text.replace(/\r/g, '').split('\n').map((l) => l.split('\t')[0].trim()).filter((l, i, arr) => !(l === '' && i === arr.length - 1));
+    const lines = text
+      .replace(/\r/g, '')
+      .split('\n')
+      .map((l) => l.split('\t')[0].trim())
+      .filter((l, i, arr) => !(l === '' && i === arr.length - 1));
     const sorted = [...rowIds].sort((a, b) => a - b);
     if (lines.length === 0 || sorted.length === 0) {
-      setMessage('Nothing to paste. Copy values from Excel first.');
+      setMessage('Nothing to paste. Copy cell(s) or Excel values first.');
       return;
     }
     const pairs: { rowId: number; value: unknown }[] = [];
     sorted.forEach((rowId, i) => {
-      const raw = lines.length === 1 ? lines[0] : lines[i];
-      // Empty cells in the copied text leave that row unchanged
+      const raw = lines.length === 1 ? lines[0] : lines[i % lines.length];
       if (raw === undefined || raw === '') return;
       const value = field.parse(raw);
       if (value !== undefined) pairs.push({ rowId, value });
@@ -50,17 +54,26 @@ export const PasteIntoRows: React.FC<PasteIntoRowsProps> = ({ fields, rowIds, di
       return;
     }
     onApply(field.key, pairs);
-    setMessage(`Applied ${pairs.length} value${pairs.length === 1 ? '' : 's'} to ${sorted.length} selected row${sorted.length === 1 ? '' : 's'}.`);
+    setMessage(
+      `Applied ${pairs.length} value${pairs.length === 1 ? '' : 's'} to ${sorted.length} selected row${sorted.length === 1 ? '' : 's'}.`
+    );
     setManual('');
     setNeedsManual(false);
   };
 
   const fromClipboard = async () => {
+    let text = '';
     try {
-      const text = await navigator.clipboard.readText();
-      apply(text);
+      text = await navigator.clipboard.readText();
     } catch {
-      // Clipboard access can be blocked (permissions or an embedded browser): use the paste box instead
+      // Clipboard read may be blocked in embedded frames
+    }
+    if (!text) {
+      text = getSharedGridClip()?.text || '';
+    }
+    if (text) {
+      apply(text);
+    } else {
       setNeedsManual(true);
       setMessage('Clipboard access is blocked here. Paste into the box below and apply.');
     }
@@ -120,9 +133,9 @@ export const PasteIntoRows: React.FC<PasteIntoRowsProps> = ({ fields, rowIds, di
             }
           }}
           disabled={disabled}
-          placeholder={`Type a ${field?.label ?? 'value'} for all selected`}
+          placeholder={`Type ${field?.label ?? 'value'} for selected...`}
           aria-label="Value to apply to selected rows"
-          className="min-h-[32px] w-56 rounded border border-slate-200 bg-white px-2 disabled:opacity-50"
+          className="min-h-[32px] w-60 rounded border border-slate-200 bg-white px-2 disabled:opacity-50"
         />
         <button
           type="button"

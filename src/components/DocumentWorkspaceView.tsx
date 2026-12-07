@@ -1,4 +1,4 @@
-import { RowCopyControls, pickFields } from './RowCopyControls';
+import { RowCopyControls, CellRangeBar, pickFields } from './RowCopyControls';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
@@ -22,6 +22,8 @@ import {
   SlidersHorizontal,
   Table as TableIcon,
   X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import {
   CURRENCY_OPTIONS,
@@ -62,6 +64,7 @@ import { IPadJobEditor } from './IPadJobEditor';
 import { useRowSelection } from '../hooks/useRowSelection';
 import { PasteIntoRows } from './PasteIntoRows';
 import { parseFlexibleNumber } from '../utils/supplierQuoteParser';
+import { paginateTradeRows } from '../utils/pagination';
 
 interface DocumentWorkspaceViewProps {
   job: ProcurementJob;
@@ -78,6 +81,8 @@ interface DocumentWorkspaceViewProps {
   onUpdateCustomColumns: (cols: CustomColumnDef[], nextOrder?: string[]) => void;
   onUpdateColumnOrder: (order: string[] | undefined) => void;
   onUpdateItem: (rowNumber: number, patch: Partial<JobItemRow>) => void;
+  onAddRows?: (count?: number) => void;
+  onTrimTrailingEmptyRows?: () => void;
   onIssueDocument: (prefix: DocPrefix) => void;
   onDuplicateAsNewJob: () => void;
   onNavigateTab: (tab: WorkspaceTab) => void;
@@ -128,6 +133,8 @@ export const DocumentWorkspaceView: React.FC<DocumentWorkspaceViewProps> = ({
   onUpdateCustomColumns,
   onUpdateColumnOrder,
   onUpdateItem,
+  onAddRows,
+  onTrimTrailingEmptyRows,
   onIssueDocument,
   onDuplicateAsNewJob,
   onNavigateTab,
@@ -141,8 +148,10 @@ export const DocumentWorkspaceView: React.FC<DocumentWorkspaceViewProps> = ({
 }) => {
   const [subView, setSubView] = useState<'edit' | 'preview'>(prefix === 'QT' ? 'edit' : 'preview');
   const [controlsOpen, setControlsOpen] = useState(true);
+  const [checklistOpen, setChecklistOpen] = useState(false);
   const [remarksOpen, setRemarksOpen] = useState(false);
   const [extraColsOpen, setExtraColsOpen] = useState(false);
+  const [docZoom, setDocZoom] = useState<number>(100);
   const [dragColKey, setDragColKey] = useState<string | null>(null);
   const [validationErrors, setValidationErrors] = useState<ValidationIssue[]>([]);
   const [exporting, setExporting] = useState(false);
@@ -196,10 +205,19 @@ export const DocumentWorkspaceView: React.FC<DocumentWorkspaceViewProps> = ({
     };
     return map[colKey] ?? null;
   };
+  const writableDocFieldFor = (colKey: string | undefined): string | null => {
+    const field = docFieldFor(colKey);
+    if (!field || isLocked) return null;
+    if (field === 'cartonNo' || field === 'netWtKg' || field === 'grossWtKg') {
+      return isLogistics ? field : null;
+    }
+    return prefix === 'QT' ? field : null;
+  };
   const cellRange = useCellRange({
     tableKey: `doc-${prefix}`,
     rowOrder: calc.rows.map((r) => r.rowNumber),
-    fieldAt: (cellIndex) => docFieldFor(orderedColKeys[cellIndex - 2]),
+    fieldAt: (cellIndex) => (cellIndex >= 1 ? writableDocFieldFor(orderedColKeys[cellIndex - 1]) : null),
+    readFieldAt: (cellIndex) => (cellIndex >= 1 ? docFieldFor(orderedColKeys[cellIndex - 1]) : null),
     readCell: (rn, field) => {
       const item = job.items.find((i) => i.rowNumber === rn);
       if (!item) return '';
@@ -212,6 +230,11 @@ export const DocumentWorkspaceView: React.FC<DocumentWorkspaceViewProps> = ({
         const id = field.slice('custom:'.length);
         const item = job.items.find((i) => i.rowNumber === rn);
         onUpdateItem(rn, { customFields: { ...(item?.customFields || {}), [id]: text } });
+        return;
+      }
+      if (field === 'uom') {
+        const match = UOM_OPTIONS.find((u) => u.toLowerCase() === text.trim().toLowerCase());
+        onUpdateItem(rn, { uom: match || text.trim() });
         return;
       }
       if (field === 'qty' || field === 'netWtKg' || field === 'grossWtKg') {
@@ -351,22 +374,7 @@ export const DocumentWorkspaceView: React.FC<DocumentWorkspaceViewProps> = ({
       return;
     }
     setValidationErrors([]);
-
-    if (!gateStatus.isReady) {
-      const unmet = gateStatus.requirements
-        .filter((r) => !r.met)
-        .map((r) => `• ${r.label}`)
-        .join('\n');
-      onRequestConfirm({
-        title: `Prerequisite Step Incomplete — Issue Anyway?`,
-        message: `Recommended stage prerequisites are not yet complete:\n${unmet}\n\n${gateStatus.guidance}\n\nYou can complete those steps first, or issue ${plannedDocNo} manually now.`,
-        confirmLabel: `Issue Anyway ()`,
-        destructive: false,
-        onConfirm: () => onIssueDocument(prefix),
-      });
-      return;
-    }
-
+    // Dry-run mode: issue directly without blocking prerequisite confirmation popups
     onIssueDocument(prefix);
   };
 
@@ -617,141 +625,162 @@ export const DocumentWorkspaceView: React.FC<DocumentWorkspaceViewProps> = ({
         </div>
       </div>
 
-      {/* Guided Staged Workflow Gate Banner (Strictly no-print; zero auto-issuing) */}
+      {/* Optional Collapsible Workflow Stage Checklist (Dry-Run Non-Blocking) */}
       {!isLocked && (
         <div
-          className={`no-print rounded-lg border p-4 space-y-3 ${
+          className={`no-print rounded-lg border ${
             gateStatus.isReady
-              ? 'border-emerald-200 bg-emerald-50/50'
-              : 'border-amber-200 bg-amber-50/60'
+              ? 'border-emerald-200 bg-emerald-50/40'
+              : 'border-slate-200 bg-slate-50/70'
           }`}
         >
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="flex items-start gap-2.5 min-w-0">
-              {gateStatus.isReady ? (
-                <ShieldCheck className="w-4 h-4 text-emerald-700 mt-0.5 shrink-0" />
+          <button
+            type="button"
+            onClick={() => setChecklistOpen((v) => !v)}
+            aria-expanded={checklistOpen}
+            className="w-full flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-left cursor-pointer hover:bg-white/50 transition-colors rounded-lg"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              {checklistOpen ? (
+                <ChevronDown className="w-4 h-4 text-slate-500 shrink-0" />
               ) : (
-                <AlertTriangle className="w-4 h-4 text-amber-700 mt-0.5 shrink-0" />
+                <ChevronRight className="w-4 h-4 text-slate-500 shrink-0" />
               )}
-              <div className="space-y-1 min-w-0">
-                <div className="text-xs font-semibold text-slate-900">
-                  {gateStatus.title}
-                </div>
-                <p className="text-xs text-slate-700">{gateStatus.guidance}</p>
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-1">
-                  {gateStatus.requirements.map((req) => (
-                    <span
-                      key={req.id}
-                      className={`inline-flex items-center gap-1.5 text-xs ${
-                        req.met ? 'text-emerald-800 font-medium' : 'text-amber-900'
-                      }`}
-                    >
-                      {req.met ? (
-                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                      ) : (
-                        <Circle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                      )}
-                      <span>{req.label}</span>
-                    </span>
-                  ))}
-                </div>
-              </div>
+              {gateStatus.isReady ? (
+                <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" />
+              ) : (
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+              )}
+              <span className="text-xs font-semibold text-slate-800 truncate">
+                Workflow Stage Checklist (Optional · Dry-Run Non-Blocking)
+              </span>
             </div>
+            <span className="text-[11px] font-mono-tabular text-slate-500 shrink-0">
+              {gateStatus.requirements.filter((r) => r.met).length} / {gateStatus.requirements.length} complete
+            </span>
+          </button>
 
-            {gateStatus.recommendedTab && gateStatus.recommendedTabLabel && (
-              <button
-                type="button"
-                onClick={() => onNavigateTab(gateStatus.recommendedTab!)}
-                className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 cursor-pointer shrink-0 whitespace-nowrap"
-              >
-                <span>{gateStatus.recommendedTabLabel}</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
+          {checklistOpen && (
+            <div className="px-4 pb-4 pt-2 border-t border-slate-200/70 space-y-3">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="space-y-1 min-w-0">
+                  <div className="text-xs font-semibold text-slate-900">
+                    {gateStatus.title}
+                  </div>
+                  <p className="text-xs text-slate-600">{gateStatus.guidance}</p>
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-1">
+                    {gateStatus.requirements.map((req) => (
+                      <span
+                        key={req.id}
+                        className={`inline-flex items-center gap-1.5 text-xs ${
+                          req.met ? 'text-emerald-800 font-medium' : 'text-amber-900'
+                        }`}
+                      >
+                        {req.met ? (
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                        ) : (
+                          <Circle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                        )}
+                        <span>{req.label}</span>
+                      </span>
+                    ))}
+                  </div>
+                </div>
 
-          {/* Stage 3 Inline Confirmation: Client PO Received (on PO and CI) */}
-          {(prefix === 'PO' || prefix === 'CI') && (
-            <div className="pt-3 border-t border-slate-200/80 grid grid-cols-1 md:grid-cols-12 gap-3 items-center">
-              <label className="md:col-span-7 flex items-center gap-2.5 text-xs font-semibold text-slate-900 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={Boolean(job.workflow?.endUserPoConfirmed)}
-                  onChange={(e) => {
-                    const checked = e.target.checked;
-                    onUpdateWorkflow({
-                      endUserPoConfirmed: checked,
-                      endUserPoConfirmedAt: checked ? new Date().toISOString() : undefined,
-                    });
-                  }}
-                  className="w-4 h-4 rounded border-slate-300 accent-slate-900 cursor-pointer"
-                />
-                <span>Confirm: Purchase Order from Client / End-User Received</span>
-              </label>
-              <div className="md:col-span-5">
-                <input
-                  type="text"
-                  value={job.controls.customerPoRef}
-                  onChange={(e) => onUpdateControls({ customerPoRef: e.target.value })}
-                  placeholder="Client PO Number (e.g. PO-CLIENT-2026-08)"
-                  className="w-full min-h-[36px] rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-mono-tabular text-blue-700 focus:border-slate-900 focus:outline-none"
-                />
-              </div>
-            </div>
-          )}
-
-          {/* Stage 4 Inline Confirmations: Payment Done to Supplier + Supplier Packing List Received (on PL) */}
-          {prefix === 'PL' && (
-            <div className="pt-3 border-t border-slate-200/80 grid grid-cols-1 md:grid-cols-2 gap-3">
-              <div className="rounded-md border border-slate-200 bg-white p-3 space-y-2">
-                <label className="flex items-center gap-2.5 text-xs font-semibold text-slate-900 cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(job.workflow?.supplierPaidConfirmed)}
-                    onChange={(e) => {
-                      const checked = e.target.checked;
-                      onUpdateWorkflow({
-                        supplierPaidConfirmed: checked,
-                        supplierPaidConfirmedAt: checked ? new Date().toISOString() : undefined,
-                      });
-                    }}
-                    className="w-4 h-4 rounded border-slate-300 accent-slate-900 cursor-pointer"
-                  />
-                  <span>1. Payment Completed to Supplier</span>
-                </label>
-                <input
-                  type="text"
-                  value={job.workflow?.supplierPaymentRef || ''}
-                  onChange={(e) => onUpdateWorkflow({ supplierPaymentRef: e.target.value })}
-                  placeholder="TT / Wire Reference (optional)"
-                  className="w-full min-h-[34px] rounded-md border border-slate-200 bg-slate-50/70 px-2.5 py-1 text-xs font-mono-tabular text-blue-700 focus:border-slate-900 focus:bg-white focus:outline-none"
-                />
+                {gateStatus.recommendedTab && gateStatus.recommendedTabLabel && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigateTab(gateStatus.recommendedTab!)}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 cursor-pointer shrink-0 whitespace-nowrap"
+                  >
+                    <span>{gateStatus.recommendedTabLabel}</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                )}
               </div>
 
-              <div className="rounded-md border border-slate-200 bg-white p-3 space-y-2">
-                <label className="flex items-center gap-2.5 text-xs font-semibold text-slate-900 cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(job.workflow?.supplierPackingListReceived)}
-                    onChange={(e) => {
-                      const checked = e.target.checked;
-                      onUpdateWorkflow({
-                        supplierPackingListReceived: checked,
-                        supplierPackingListAt: checked ? new Date().toISOString() : undefined,
-                      });
-                    }}
-                    className="w-4 h-4 rounded border-slate-300 accent-slate-900 cursor-pointer"
-                  />
-                  <span>2. Supplier Packing List Received</span>
-                </label>
-                <input
-                  type="text"
-                  value={job.workflow?.supplierPackingListRef || ''}
-                  onChange={(e) => onUpdateWorkflow({ supplierPackingListRef: e.target.value })}
-                  placeholder="Supplier PL Ref / AWB (optional)"
-                  className="w-full min-h-[34px] rounded-md border border-slate-200 bg-slate-50/70 px-2.5 py-1 text-xs font-mono-tabular text-blue-700 focus:border-slate-900 focus:bg-white focus:outline-none"
-                />
-              </div>
+              {(prefix === 'PO' || prefix === 'CI') && (
+                <div className="pt-3 border-t border-slate-200/80 grid grid-cols-1 md:grid-cols-12 gap-3 items-center">
+                  <label className="md:col-span-7 flex items-center gap-2.5 text-xs font-semibold text-slate-900 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(job.workflow?.endUserPoConfirmed)}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        onUpdateWorkflow({
+                          endUserPoConfirmed: checked,
+                          endUserPoConfirmedAt: checked ? new Date().toISOString() : undefined,
+                        });
+                      }}
+                      className="w-4 h-4 rounded border-slate-300 accent-slate-900 cursor-pointer"
+                    />
+                    <span>Confirm: Purchase Order from Client / End-User Received</span>
+                  </label>
+                  <div className="md:col-span-5">
+                    <input
+                      type="text"
+                      value={job.controls.customerPoRef}
+                      onChange={(e) => onUpdateControls({ customerPoRef: e.target.value })}
+                      placeholder="Client PO Number (e.g. PO-CLIENT-2026-08)"
+                      className="w-full min-h-[36px] rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-mono-tabular text-blue-700 focus:border-slate-900 focus:outline-none"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {prefix === 'PL' && (
+                <div className="pt-3 border-t border-slate-200/80 grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div className="rounded-md border border-slate-200 bg-white p-3 space-y-2">
+                    <label className="flex items-center gap-2.5 text-xs font-semibold text-slate-900 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(job.workflow?.supplierPaidConfirmed)}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          onUpdateWorkflow({
+                            supplierPaidConfirmed: checked,
+                            supplierPaidConfirmedAt: checked ? new Date().toISOString() : undefined,
+                          });
+                        }}
+                        className="w-4 h-4 rounded border-slate-300 accent-slate-900 cursor-pointer"
+                      />
+                      <span>1. Payment Completed to Supplier</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={job.workflow?.supplierPaymentRef || ''}
+                      onChange={(e) => onUpdateWorkflow({ supplierPaymentRef: e.target.value })}
+                      placeholder="TT / Wire Reference (optional)"
+                      className="w-full min-h-[34px] rounded-md border border-slate-200 bg-slate-50/70 px-2.5 py-1 text-xs font-mono-tabular text-blue-700 focus:border-slate-900 focus:bg-white focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="rounded-md border border-slate-200 bg-white p-3 space-y-2">
+                    <label className="flex items-center gap-2.5 text-xs font-semibold text-slate-900 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(job.workflow?.supplierPackingListReceived)}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          onUpdateWorkflow({
+                            supplierPackingListReceived: checked,
+                            supplierPackingListAt: checked ? new Date().toISOString() : undefined,
+                          });
+                        }}
+                        className="w-4 h-4 rounded border-slate-300 accent-slate-900 cursor-pointer"
+                      />
+                      <span>2. Supplier Packing List Received</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={job.workflow?.supplierPackingListRef || ''}
+                      onChange={(e) => onUpdateWorkflow({ supplierPackingListRef: e.target.value })}
+                      placeholder="Supplier PL Ref / AWB (optional)"
+                      className="w-full min-h-[34px] rounded-md border border-slate-200 bg-slate-50/70 px-2.5 py-1 text-xs font-mono-tabular text-blue-700 focus:border-slate-900 focus:bg-white focus:outline-none"
+                    />
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -1569,7 +1598,7 @@ export const DocumentWorkspaceView: React.FC<DocumentWorkspaceViewProps> = ({
                     : 'Single-Entry Item Cards'}
                 </h3>
                 <span className="text-xs font-mono-tabular text-slate-500">
-                  {calc.activeRowCount} / 20 Rows
+                  {calc.activeRowCount} / {job.items.length} Rows
                 </span>
               </div>
               <IPadJobEditor
@@ -1598,12 +1627,41 @@ export const DocumentWorkspaceView: React.FC<DocumentWorkspaceViewProps> = ({
                   <HelpTip
                     text={
                       isLogistics
-                        ? 'Verify carton numbers and net/gross weights independently before issuing. Fixed Excel rows 17–36.'
-                        : 'Single-entry master rows (Excel rows 17–36). Requested = end-user wording; Offered = supplier wording we sell; Unit Price links from PRICE CALC Col R. Use ← / → arrows or drag column headers to reorder any column across all documents.'
+                        ? 'Verify carton numbers and net/gross weights independently before issuing. Add unlimited dynamic rows as needed.'
+                        : 'Single-entry master rows (unlimited dynamic rows). Requested = end-user wording; Offered = supplier wording we sell; Unit Price links from PRICE CALC Col R. Click or drag Row numbers (#) to multi-select without checkboxes.'
                     }
                   />
                 </div>
-                <div className="flex items-center gap-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  {!isLocked && onAddRows && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => onAddRows(1)}
+                        className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                      >
+                        <Plus className="w-3 h-3" />
+                        <span>+1 Row</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onAddRows(5)}
+                        className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                      >
+                        <Plus className="w-3 h-3" />
+                        <span>+5 Rows</span>
+                      </button>
+                      {job.items.length > 20 && onTrimTrailingEmptyRows && (
+                        <button
+                          type="button"
+                          onClick={onTrimTrailingEmptyRows}
+                          className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50 cursor-pointer"
+                        >
+                          Trim Empty Tail
+                        </button>
+                      )}
+                    </>
+                  )}
                   {hasCustomOrder && !isLocked && (
                     <button
                       type="button"
@@ -1615,7 +1673,7 @@ export const DocumentWorkspaceView: React.FC<DocumentWorkspaceViewProps> = ({
                     </button>
                   )}
                   <span className="text-xs text-slate-600 font-mono-tabular">
-                    {calc.activeRowCount} / 20 Rows
+                    {calc.activeRowCount} / {job.items.length} Rows
                   </span>
                 </div>
               </div>
@@ -1672,10 +1730,17 @@ export const DocumentWorkspaceView: React.FC<DocumentWorkspaceViewProps> = ({
                     disabled={isLocked}
                     rowIds={rowSel.selected}
                     fields={[
-                      { key: 'offeredDescription', label: 'Offered description', parse: (raw: string) => raw },
                       { key: 'requestedDescription', label: 'Requested description', parse: (raw: string) => raw },
-                      { key: 'uom', label: 'UoM', parse: (raw: string) => raw },
+                      { key: 'offeredDescription', label: 'Offered description', parse: (raw: string) => raw },
+                      { key: 'uom', label: 'UoM', parse: (raw: string) => UOM_OPTIONS.find((u) => u.toLowerCase() === raw.trim().toLowerCase()) || raw.trim() },
                       { key: 'qty', label: 'Qty', parse: (raw: string) => parseFlexibleNumber(raw) ?? undefined },
+                      ...(isLogistics
+                        ? [
+                            { key: 'cartonNo', label: 'Carton No.', parse: (raw: string) => raw },
+                            { key: 'netWtKg', label: 'Net Wt (KG)', parse: (raw: string) => parseFlexibleNumber(raw) ?? undefined },
+                            { key: 'grossWtKg', label: 'Gross Wt (KG)', parse: (raw: string) => parseFlexibleNumber(raw) ?? undefined },
+                          ]
+                        : []),
                     ]}
                     onApply={(key, pairs) => pairs.forEach((p) => onUpdateItem(p.rowId, { [key]: p.value } as Partial<JobItemRow>))}
                   />
@@ -1685,20 +1750,32 @@ export const DocumentWorkspaceView: React.FC<DocumentWorkspaceViewProps> = ({
                 </div>
               )}
 
+              <CellRangeBar
+                cellCount={cellRange.cellCount}
+                selRows={cellRange.selRows}
+                selCols={cellRange.selCols}
+                copiedClip={cellRange.copiedClip}
+                selectedRowCount={rowSel.count}
+                disabled={isLocked}
+                onCopy={cellRange.copy}
+                onPaste={cellRange.paste}
+                onPasteIntoSelectedRows={() => cellRange.pasteIntoRows(rowSel.selected)}
+                onClear={cellRange.clear}
+              />
+
               <div className="overflow-x-auto sheet-scroll">
                 <table className="w-full border-collapse text-xs" data-range-table={`doc-${prefix}`}>
                   <thead>
                     <tr style={{ backgroundColor: theme.primary, color: theme.primaryText }}>
-                      <th className="py-2.5 px-2 text-center w-8">
-                        <input
-                          type="checkbox"
-                          aria-label="Select all rows"
-                          disabled={selectableRowIds.length === 0 || isLocked}
-                          checked={rowSel.allChecked(selectableRowIds)}
-                          onChange={() => rowSel.toggleAll(selectableRowIds)}
-                        />
+                      <th
+                        className="py-2.5 px-2.5 text-center font-semibold w-12 cursor-pointer select-none"
+                        title="Click to select/deselect all rows"
+                        onClick={() => {
+                          if (!isLocked) rowSel.toggleAll(selectableRowIds);
+                        }}
+                      >
+                        Row
                       </th>
-                      <th className="py-2.5 px-2.5 text-center font-semibold w-12">Row</th>
                       {orderedColKeys.map((colKey, colIdx) => {
                         const colMeta = getColumnHeaderMeta(colKey, false);
                         const alignClass =
@@ -1963,38 +2040,38 @@ export const DocumentWorkspaceView: React.FC<DocumentWorkspaceViewProps> = ({
                         }
                       };
 
+                      const isRowSel = rowSel.has(row.rowNumber);
                       return (
                         <tr
                           key={row.rowNumber}
-                          className="hover:bg-slate-50/90 transition-colors"
-                          style={idx % 2 === 1 ? { backgroundColor: theme.zebraRow } : undefined}
+                          className={`${isRowSel ? 'bg-blue-50/80' : 'hover:bg-slate-50/90'} transition-colors`}
+                          style={!isRowSel && idx % 2 === 1 ? { backgroundColor: theme.zebraRow } : undefined}
                           onMouseEnter={() => rowSel.dragOver(row.rowNumber)}
                           onMouseDown={(e) => {
                             const td = (e.target as HTMLElement).closest('td');
-                            if (td) cellRange.onCellDown(row.rowNumber, td.cellIndex, e);
+                            if (td && td.cellIndex >= 1) cellRange.onCellDown(row.rowNumber, td.cellIndex, e);
                           }}
                           onMouseOver={(e) => {
                             const td = (e.target as HTMLElement).closest('td');
-                            if (td) cellRange.onCellOver(row.rowNumber, td.cellIndex);
+                            if (td && td.cellIndex >= 1) cellRange.onCellOver(row.rowNumber, td.cellIndex);
                           }}
                           data-row-number={row.rowNumber}
                         >
                           <td
-                            className="py-1.5 px-2 text-center select-none"
+                            className={`py-1.5 px-2.5 text-center font-mono-tabular select-none cursor-pointer transition-colors ${
+                              isRowSel
+                                ? 'bg-blue-600 text-white font-semibold'
+                                : 'text-slate-500 hover:bg-slate-200/70'
+                            }`}
+                            title="Click or drag row numbers to select (Shift/Ctrl supported)"
                             onMouseDown={(e) => {
-                              if (e.button === 0 && !isLocked) rowSel.beginDrag(row.rowNumber, selectableRowIds);
+                              if (e.button === 0 && !isLocked) {
+                                e.preventDefault();
+                                rowSel.handleSelectMouseDown(row.rowNumber, selectableRowIds, e);
+                              }
                             }}
                           >
-                            <input
-                              type="checkbox"
-                              aria-label={`Select row ${row.rowNumber}`}
-                              disabled={isLocked}
-                              checked={rowSel.has(row.rowNumber)}
-                              onChange={(e) => rowSel.click(row.rowNumber, selectableRowIds, (e.nativeEvent as MouseEvent).shiftKey)}
-                            />
-                          </td>
-                          <td className="py-1.5 px-2.5 text-center font-mono-tabular text-slate-400">
-                            {row.rowNumber}
+                            {idx + 1}
                           </td>
                           {orderedColKeys.map(renderEditCell)}
                         </tr>
@@ -2009,410 +2086,542 @@ export const DocumentWorkspaceView: React.FC<DocumentWorkspaceViewProps> = ({
       )}
 
       {/* ==================== A4 EXECUTIVE PRINT / EXCEL PREVIEW ==================== */}
-      {subView === 'preview' && (
-        <div className="flex justify-center">
-          <div
-            className="a4-sheet w-full max-w-[960px] rounded-lg border border-slate-200 bg-white shadow-sm overflow-hidden"
-            style={{ fontFamily: theme.fontCss, color: theme.bodyText }}
-          >
-            {/* Top Brand & Document Title Banner */}
-            <div
-              className="px-8 py-5 flex flex-wrap items-center justify-between gap-4"
-              style={{ backgroundColor: theme.primary, color: theme.primaryText }}
-            >
-              <div className="flex items-center gap-4">
-                {company.logoDataUrl && (
-                  <div className="w-24 h-24 rounded-md bg-white p-2 flex items-center justify-center shrink-0">
-                    <img
-                      src={company.logoDataUrl}
-                      alt={company.name}
-                      className="max-w-full max-h-full object-contain"
-                    />
-                  </div>
-                )}
-                <div>
-                  <div className="text-2xl font-bold tracking-tight">
-                    {company.name}
-                  </div>
-                  <div className="text-xs opacity-85 mt-0.5">
-                    {company.tagline}
-                  </div>
-                </div>
-              </div>
-              <div className="text-right">
-                <div className="text-xl font-bold tracking-wide">
-                  {meta.title}
-                </div>
-                {issuedDocNo && (
-                  <div className="text-xs font-mono-tabular opacity-90 mt-1">
-                    {issuedDocNo}
-                  </div>
-                )}
-              </div>
-            </div>
+      {subView === 'preview' && (() => {
+        const previewPages = paginateTradeRows(activeRows, prefix, {
+          hasBankDetails: prefix === 'PI' || prefix === 'CI',
+          hasRemarks: Boolean(job.controls.remarks.trim()),
+        });
+        const uniqueDims = Array.from(
+          new Set(activeRows.map((r) => (r.boxDims || '').trim()).filter(Boolean))
+        ).join('; ');
+        const zoomPresets = [50, 75, 90, 100, 125, 150];
+        const refDisplay = isPO
+          ? [job.controls.supplierRef, job.issuedDocs.PI?.docNumber].filter(Boolean).join(' / ') || '—'
+          : prefix === 'PL' || prefix === 'DN'
+          ? [job.issuedDocs.PI?.docNumber, job.controls.customerPoRef || job.controls.rfqRef].filter(Boolean).join(' / ') || '—'
+          : [job.controls.rfqRef, job.controls.customerPoRef].filter(Boolean).join(' / ') || '—';
 
-            {/* Sub-header Contact Bar with Theme Accent Rule */}
-            <div
-              className="px-8 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs border-b-2"
-              style={{
-                backgroundColor: theme.secondaryBg,
-                borderColor: theme.accent,
-                color: theme.mutedText,
-              }}
-            >
-              <span>
-                {company.addressLine1}, {company.addressLine2} · {company.email}
+        return (
+          <div className="space-y-3">
+            {/* Isolated Document Zoom Bar (never scales Sidebar or Top Bar) */}
+            <div className="no-print flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs">
+              <span className="font-medium text-slate-600">
+                {meta.title} · {previewPages.length} A4 {previewPages.length === 1 ? 'Page' : 'Pages'} · {activeRows.length} Active {activeRows.length === 1 ? 'Item' : 'Items'}
               </span>
-              <span className="font-mono-tabular font-medium text-slate-800">
-                Date: {displayDate} · {company.trn}
-              </span>
-            </div>
-
-            <div className="p-8 space-y-6">
-              {/* Two-Column Metadata Header */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6 text-xs">
-                <div className="space-y-1.5">
-                  <div className="font-semibold text-slate-500">{meta.recipientLabel}</div>
-                  <div className="text-sm font-bold">
-                    {isPO ? job.controls.supplierName || '—' : endUser || '—'}
-                  </div>
-                  {isPO ? (
-                    <div className="opacity-80">{job.controls.supplierAddress || '—'}</div>
-                  ) : (
-                    <>
-                      {job.controls.endUserContact && (
-                        <div className="opacity-85">ATTN: {job.controls.endUserContact}</div>
-                      )}
-                      {(job.controls.endUserSelect !== 'OTHER'
-                        ? (company.endUserAddresses?.[job.controls.endUserSelect] ??
-                            job.controls.endUserAddress)
-                        : job.controls.endUserAddress) && (
-                        <div className="opacity-80">
-                          {job.controls.endUserSelect !== 'OTHER'
-                            ? (company.endUserAddresses?.[job.controls.endUserSelect] ??
-                                job.controls.endUserAddress)
-                            : job.controls.endUserAddress}
-                        </div>
-                      )}
-                    </>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setDocZoom((z) => Math.max(50, z - 10))}
+                  className="p-1.5 rounded border border-slate-200 hover:bg-slate-50 cursor-pointer"
+                  title="Zoom Out"
+                >
+                  <ZoomOut className="w-3.5 h-3.5 text-slate-700" />
+                </button>
+                <select
+                  value={zoomPresets.includes(docZoom) ? docZoom : 'custom'}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    if (Number.isFinite(v)) setDocZoom(v);
+                  }}
+                  aria-label="Document zoom percentage"
+                  className="min-h-[30px] rounded border border-slate-200 bg-white px-2 font-mono-tabular text-slate-800"
+                >
+                  {zoomPresets.map((p) => (
+                    <option key={p} value={p}>{p}%</option>
+                  ))}
+                  {!zoomPresets.includes(docZoom) && (
+                    <option value="custom">{docZoom}%</option>
                   )}
-                </div>
-
-                <div className="space-y-1.5 md:text-right">
-                  <div className="grid grid-cols-2 gap-y-1.5 text-xs">
-                    <span className="text-slate-500 md:text-right md:pr-3">Incoterm &amp; Destination</span>
-                    <span className="font-medium text-slate-900">
-                      {job.controls.incoterm} · {job.controls.destination}
-                    </span>
-
-                    <span className="text-slate-500 md:text-right md:pr-3">Currency</span>
-                    <span className="font-mono-tabular font-medium text-slate-900">{curr}</span>
-
-                    {prefix === 'PL' ? (
-                      <>
-                        <span className="text-slate-500 md:text-right md:pr-3">Ship Date</span>
-                        <span className="font-mono-tabular font-medium text-slate-900">
-                          {job.controls.shipDate || '—'}
-                        </span>
-                        <span className="text-slate-500 md:text-right md:pr-3">Port of Loading</span>
-                        <span className="font-medium text-slate-900">{job.controls.portOfLoading}</span>
-                      </>
-                    ) : prefix === 'DN' ? (
-                      <>
-                        <span className="text-slate-500 md:text-right md:pr-3">Delivery Date</span>
-                        <span className="font-mono-tabular font-medium text-slate-900">
-                          {job.controls.deliveryDate || '—'}
-                        </span>
-                        <span className="text-slate-500 md:text-right md:pr-3">Transport Ref.</span>
-                        <span className="font-mono-tabular font-medium text-slate-900">
-                          {job.controls.transportRef || '—'}
-                        </span>
-                      </>
-                    ) : isPO ? (
-                      <>
-                        <span className="text-slate-500 md:text-right md:pr-3">Supplier Quote Ref.</span>
-                        <span className="font-mono-tabular font-medium text-slate-900">
-                          {job.controls.supplierRef || '—'}
-                        </span>
-                        <span className="text-slate-500 md:text-right md:pr-3">PI Cross-Ref.</span>
-                        <span className="font-mono-tabular font-medium text-slate-900">
-                          {job.issuedDocs.PI?.docNumber || '—'}
-                        </span>
-                      </>
-                    ) : (
-                      <>
-                        <span className="text-slate-500 md:text-right md:pr-3">RFQ / Customer PO</span>
-                        <span className="font-mono-tabular font-medium text-slate-900">
-                          {[job.controls.rfqRef, job.controls.customerPoRef].filter(Boolean).join(' / ') || '—'}
-                        </span>
-                        <span className="text-slate-500 md:text-right md:pr-3">Payment Terms</span>
-                        <span className="font-medium text-slate-900">{job.controls.paymentTerms}</span>
-                      </>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              {/* Strict Document Table (Follows exact columnOrder across all 6 documents) */}
-              <div className="overflow-x-auto">
-                <table className="w-full border-collapse text-xs">
-                  <thead>
-                    <tr
-                      style={{
-                        backgroundColor: theme.primary,
-                        color: theme.primaryText,
-                        borderBottom: `2px solid ${theme.strongBorder}`,
-                      }}
-                    >
-                      <th className="py-3 px-2.5 text-center font-semibold w-10">No.</th>
-                      {orderedColKeys.map((colKey) => {
-                        const colMeta = getColumnHeaderMeta(colKey, true);
-                        const alignCls =
-                          colMeta.align === 'center'
-                            ? 'text-center'
-                            : colMeta.align === 'right'
-                            ? 'text-right'
-                            : 'text-left';
-                        return (
-                          <th
-                            key={colKey}
-                            className={`py-3 px-2.5 font-semibold ${alignCls} ${colMeta.widthClass}`}
-                          >
-                            {colMeta.label}
-                          </th>
-                        );
-                      })}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {activeRows.length === 0 ? (
-                      <tr>
-                        <td
-                          colSpan={1 + orderedColKeys.length}
-                          className="py-10 text-center text-slate-400 border-b border-slate-200"
-                        >
-                          No items entered yet. Enter items on Internal Quote or Quotation (Master Job Controls) to populate rows 17–36.
-                        </td>
-                      </tr>
-                    ) : (
-                      activeRows.map((row, idx) => (
-                        <tr
-                          key={row.rowNumber}
-                          style={{
-                            backgroundColor: idx % 2 === 1 ? theme.zebraRow : '#FFFFFF',
-                            borderBottom: `1px solid ${theme.border}`,
-                          }}
-                        >
-                          <td className="py-2.5 px-2.5 text-center font-mono-tabular text-slate-500">
-                            {idx + 1}
-                          </td>
-                          {orderedColKeys.map((colKey) => {
-                            if (colKey.startsWith('custom:')) {
-                              const cc = customColMap.get(colKey);
-                              return (
-                                <td
-                                  key={colKey}
-                                  className="py-2.5 px-2.5 font-mono-tabular whitespace-nowrap"
-                                >
-                                  {(cc && row.customFields?.[cc.id]) || '—'}
-                                </td>
-                              );
-                            }
-                            switch (colKey) {
-                              case 'requested':
-                                return (
-                                  <td key={colKey} className="py-2.5 px-3">
-                                    {row.requestedDescription}
-                                  </td>
-                                );
-                              case 'offered':
-                                return (
-                                  <td key={colKey} className="py-2.5 px-3 font-medium">
-                                    {row.offeredDescription}
-                                  </td>
-                                );
-                              case 'uom':
-                                return (
-                                  <td
-                                    key={colKey}
-                                    className="py-2.5 px-2 text-center font-mono-tabular"
-                                  >
-                                    {row.uom}
-                                  </td>
-                                );
-                              case 'qty':
-                                return (
-                                  <td
-                                    key={colKey}
-                                    className="py-2.5 px-2 text-right font-mono-tabular"
-                                  >
-                                    {row.qty}
-                                  </td>
-                                );
-                              case 'packages':
-                                return (
-                                  <td key={colKey} className="py-2.5 px-2 text-center font-mono-tabular">
-                                    {row.boxes ? `${row.boxes} pkg` : '—'}
-                                    {row.boxDims && <div className="text-[11px] text-slate-500">{row.boxDims} cm</div>}
-                                  </td>
-                                );
-                              case 'carton':
-                                return (
-                                  <td
-                                    key={colKey}
-                                    className="py-2.5 px-2 text-center font-mono-tabular"
-                                  >
-                                    {row.cartonNo || '—'}
-                                  </td>
-                                );
-                              case 'net_wt':
-                                return (
-                                  <td
-                                    key={colKey}
-                                    className="py-2.5 px-2.5 text-right font-mono-tabular"
-                                  >
-                                    {formatNumber(row.netWtKg, 2)}
-                                  </td>
-                                );
-                              case 'gross_wt':
-                                return (
-                                  <td
-                                    key={colKey}
-                                    className="py-2.5 px-2.5 text-right font-mono-tabular font-medium"
-                                  >
-                                    {formatNumber(row.grossWtKg, 2)}
-                                  </td>
-                                );
-                              case 'unit_val':
-                                return (
-                                  <td
-                                    key={colKey}
-                                    className="py-2.5 px-2.5 text-right font-mono-tabular"
-                                  >
-                                    {formatMoney(isPO ? row.supplierUnitCost : row.activeUnitPrice)}
-                                  </td>
-                                );
-                              case 'total_val':
-                                return (
-                                  <td
-                                    key={colKey}
-                                    className="py-2.5 px-2.5 text-right font-mono-tabular font-medium"
-                                  >
-                                    {formatMoney(isPO ? row.supplierTotalCost : row.activeTotalPrice)}
-                                  </td>
-                                );
-                              default:
-                                return <td key={colKey} />;
-                            }
-                          })}
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-
-              {/* Totals Block */}
-              <div className="flex justify-end">
-                {isLogistics ? (
-                  <div
-                    className="w-full sm:w-96 rounded-md p-4 text-xs font-mono-tabular space-y-1.5 border"
-                    style={{ backgroundColor: theme.totalBg, borderColor: theme.border }}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => setDocZoom((z) => Math.min(150, z + 10))}
+                  className="p-1.5 rounded border border-slate-200 hover:bg-slate-50 cursor-pointer"
+                  title="Zoom In"
+                >
+                  <ZoomIn className="w-3.5 h-3.5 text-slate-700" />
+                </button>
+                {docZoom !== 100 && (
+                  <button
+                    type="button"
+                    onClick={() => setDocZoom(100)}
+                    className="inline-flex items-center gap-1 rounded border border-slate-200 px-2 py-1 text-slate-600 hover:bg-slate-50 cursor-pointer"
                   >
-                    <div className="flex justify-between">
-                      <span className="text-slate-600">Total Line Quantity</span>
-                      <span className="font-semibold text-slate-900">{calc.totalQty}</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-slate-600">Total Net Weight</span>
-                      <span className="font-semibold text-slate-900">
-                        {formatNumber(calc.plTotalNetWt, 2)} KG
-                      </span>
-                    </div>
-                    <div className="flex justify-between pt-1.5 border-t border-slate-300/60 text-sm font-bold text-slate-900">
-                      <span>Total Gross Weight</span>
-                      <span>{formatNumber(calc.plTotalGrossWt, 2)} KG</span>
-                    </div>
-                  </div>
-                ) : isPO ? (
+                    <RotateCcw className="w-3 h-3" />
+                    <span>Reset</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="doc-zoom-viewport overflow-auto rounded-lg border border-slate-200 bg-slate-100/70 p-4">
+              <div
+                className="doc-zoom-stage flex flex-col items-center gap-6"
+                style={{ zoom: docZoom / 100 }}
+              >
+                {previewPages.map((slice) => (
                   <div
-                    className="w-full sm:w-80 rounded-md p-4 text-sm font-mono-tabular border"
-                    style={{ backgroundColor: theme.totalBg, borderColor: theme.strongBorder }}
+                    key={slice.pageNumber}
+                    className="a4-page a4-sheet w-full max-w-[960px] rounded-lg border border-slate-200 bg-white shadow-sm overflow-hidden"
+                    style={{ fontFamily: theme.fontCss, color: theme.bodyText }}
                   >
-                    <div className="flex justify-between font-bold text-slate-900">
-                      <span>TOTAL ORDER COST ({curr})</span>
-                      <span>{formatMoney(calc.totalSupplierCost)}</span>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="w-full sm:w-96 text-xs font-mono-tabular">
-                    <div className="flex justify-between py-2 border-b border-slate-200">
-                      <span className="text-slate-600">GOODS SUBTOTAL</span>
-                      <span className="font-medium text-slate-900">
-                        {formatMoney(calc.goodsSubtotal, curr)}
-                      </span>
-                    </div>
-                    <div className="flex justify-between py-2 border-b border-slate-200">
-                      <span className="text-slate-600">
-                        FREIGHT &amp; DOCUMENTATION · {calc.freightMode === 'sea' ? 'SEA' : 'AIR'} FREIGHT ({job.controls.incoterm})
-                      </span>
-                      <span className="font-medium text-slate-900">
-                        {formatMoney(calc.customerFreight, curr)}
-                      </span>
-                    </div>
+                    {/* Top Brand & Document Title Banner (Repeated on every page) */}
                     <div
-                      className="flex justify-between py-3 px-3 mt-1 rounded-sm text-sm font-bold border-t border-b-2"
+                      className="px-8 py-5 flex flex-wrap items-center justify-between gap-4"
+                      style={{ backgroundColor: theme.primary, color: theme.primaryText }}
+                    >
+                      <div className="flex items-center gap-4">
+                        {company.logoDataUrl && (
+                          <div className="w-24 h-24 rounded-md bg-white p-2 flex items-center justify-center shrink-0">
+                            <img
+                              src={company.logoDataUrl}
+                              alt={company.name}
+                              className="max-w-full max-h-full object-contain"
+                            />
+                          </div>
+                        )}
+                        <div>
+                          <div className="text-2xl font-bold tracking-tight">
+                            {company.name}
+                          </div>
+                          <div className="text-xs opacity-85 mt-0.5">
+                            {company.tagline}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="text-right">
+                        <div className="text-xl font-bold tracking-wide">
+                          {meta.title}
+                        </div>
+                        {issuedDocNo && (
+                          <div className="text-xs font-mono-tabular opacity-90 mt-1">
+                            {issuedDocNo}
+                          </div>
+                        )}
+                        {slice.totalPages > 1 && (
+                          <div className="text-[11px] font-mono-tabular opacity-80 mt-0.5">
+                            Page {slice.pageNumber} of {slice.totalPages}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Sub-header Contact Bar with Theme Accent Rule */}
+                    <div
+                      className="px-8 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs border-b-2"
                       style={{
-                        backgroundColor: theme.totalBg,
-                        borderColor: theme.strongBorder,
-                        color: theme.primary,
+                        backgroundColor: theme.secondaryBg,
+                        borderColor: theme.accent,
+                        color: theme.mutedText,
                       }}
                     >
-                      <span>GRAND TOTAL ({curr})</span>
-                      <span>{formatMoney(calc.grandTotal)}</span>
+                      <span>
+                        {company.addressLine1}, {company.addressLine2} · {company.email}
+                      </span>
+                      <span className="font-mono-tabular font-medium text-slate-800">
+                        Date: {displayDate} · {company.trn}
+                      </span>
                     </div>
-                  </div>
-                )}
-              </div>
 
-              {/* Terms, Bank & Signatures (Fully Editable Per Job — Omitted Cleanly When Empty) */}
-              <div className="pt-6 border-t border-slate-200 space-y-5 text-xs text-slate-600">
-                {job.controls.remarks.trim() && (
-                  <div>
-                    <span className="font-semibold text-slate-800">Remarks: </span>
-                    <span className="whitespace-pre-line">{job.controls.remarks}</span>
-                  </div>
-                )}
-                {(prefix === 'PI' || prefix === 'CI') && (
-                  <div className="font-mono-tabular text-[11px] text-slate-600">
-                    {company.bankDetails}
-                  </div>
-                )}
+                    <div className="p-8 space-y-5">
+                      {/* Page 1 ONLY: Customer / Supplier TO block + Date / Document No / Reference */}
+                      {slice.isFirstPage ? (
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-6 text-xs">
+                          <div className="space-y-1.5">
+                            <div className="font-semibold text-slate-500">{meta.recipientLabel}</div>
+                            <div className="text-sm font-bold">
+                              {isPO ? job.controls.supplierName || '—' : endUser || '—'}
+                            </div>
+                            {isPO ? (
+                              <div className="opacity-80">{job.controls.supplierAddress || '—'}</div>
+                            ) : (
+                              <>
+                                {job.controls.endUserContact && (
+                                  <div className="opacity-85">ATTN: {job.controls.endUserContact}</div>
+                                )}
+                                {(job.controls.endUserSelect !== 'OTHER'
+                                  ? (company.endUserAddresses?.[job.controls.endUserSelect] ??
+                                      job.controls.endUserAddress)
+                                  : job.controls.endUserAddress) && (
+                                  <div className="opacity-80">
+                                    {job.controls.endUserSelect !== 'OTHER'
+                                      ? (company.endUserAddresses?.[job.controls.endUserSelect] ??
+                                          job.controls.endUserAddress)
+                                      : job.controls.endUserAddress}
+                                  </div>
+                                )}
+                              </>
+                            )}
+                          </div>
 
-                {((job.controls.authorizedSignatory ?? '').trim() ||
-                  (job.controls.counterpartySignatory ?? '').trim()) && (
-                  <div className="grid grid-cols-2 gap-10 pt-8">
-                    <div>
-                      {(job.controls.authorizedSignatory ?? '').trim() && (
-                        <div className="border-t border-slate-400 pt-2 font-medium text-slate-800">
-                          {job.controls.authorizedSignatory}
+                          <div className="space-y-1.5 md:text-right">
+                            <div className="grid grid-cols-2 gap-y-1.5 text-xs">
+                              <span className="text-slate-500 md:text-right md:pr-3">DATE</span>
+                              <span className="font-mono-tabular font-medium text-slate-900">
+                                {displayDate}
+                              </span>
+
+                              <span className="text-slate-500 md:text-right md:pr-3">DOCUMENT NO.</span>
+                              <span className={`font-mono-tabular font-semibold ${issuedDocNo ? 'text-slate-900' : 'text-red-700'}`}>
+                                {issuedDocNo || 'PENDING - not issued yet'}
+                              </span>
+
+                              <span className="text-slate-500 md:text-right md:pr-3">REFERENCE</span>
+                              <span className="font-mono-tabular font-medium text-slate-900">
+                                {refDisplay}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                      ) : (
+                        /* Continuation Page Header Strip (skips Customer TO: detail section) */
+                        <div className="flex items-center justify-between text-xs border-b border-slate-200 pb-2">
+                          <span className="font-semibold text-slate-700">
+                            {meta.title} — Continuation Schedule
+                          </span>
+                          <span className="font-mono-tabular text-slate-600">
+                            {issuedDocNo ? `${issuedDocNo} · ` : ''}Page {slice.pageNumber} of {slice.totalPages}
+                          </span>
                         </div>
                       )}
-                    </div>
-                    <div>
-                      {(job.controls.counterpartySignatory ?? '').trim() && (
-                        <div className="border-t border-slate-400 pt-2 font-medium text-slate-800">
-                          {job.controls.counterpartySignatory}
-                        </div>
+
+                      {/* Document Line-Item Table (Table Header Row repeats at top of each page) */}
+                      <div className="overflow-x-auto">
+                        <table className="w-full border-collapse text-xs">
+                          <thead>
+                            <tr
+                              style={{
+                                backgroundColor: theme.primary,
+                                color: theme.primaryText,
+                                borderBottom: `2px solid ${theme.strongBorder}`,
+                              }}
+                            >
+                              <th className="py-3 px-2.5 text-center font-semibold w-10">No.</th>
+                              {orderedColKeys.map((colKey) => {
+                                const colMeta = getColumnHeaderMeta(colKey, true);
+                                const alignCls =
+                                  colMeta.align === 'center'
+                                    ? 'text-center'
+                                    : colMeta.align === 'right'
+                                    ? 'text-right'
+                                    : 'text-left';
+                                return (
+                                  <th
+                                    key={colKey}
+                                    className={`py-3 px-2.5 font-semibold ${alignCls} ${colMeta.widthClass}`}
+                                  >
+                                    {colMeta.label}
+                                  </th>
+                                );
+                              })}
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {slice.isFirstPage && activeRows.length === 0 ? (
+                              <tr>
+                                <td
+                                  colSpan={1 + orderedColKeys.length}
+                                  className="py-10 text-center text-slate-400 border-b border-slate-200"
+                                >
+                                  No items entered yet. Enter items on Internal Quote or Quotation (Master Job Controls) to populate the schedule.
+                                </td>
+                              </tr>
+                            ) : (
+                              slice.items.map((row, idx) => (
+                                <tr
+                                  key={row.rowNumber}
+                                  style={{
+                                    backgroundColor: idx % 2 === 1 ? theme.zebraRow : '#FFFFFF',
+                                    borderBottom: `1px solid ${theme.border}`,
+                                  }}
+                                >
+                                  <td className="py-2.5 px-2.5 text-center font-mono-tabular text-slate-500">
+                                    {slice.startIndex + idx + 1}
+                                  </td>
+                                  {orderedColKeys.map((colKey) => {
+                                    if (colKey.startsWith('custom:')) {
+                                      const cc = customColMap.get(colKey);
+                                      return (
+                                        <td
+                                          key={colKey}
+                                          className="py-2.5 px-2.5 font-mono-tabular whitespace-nowrap"
+                                        >
+                                          {(cc && row.customFields?.[cc.id]) || '—'}
+                                        </td>
+                                      );
+                                    }
+                                    switch (colKey) {
+                                      case 'requested':
+                                        return (
+                                          <td key={colKey} className="py-2.5 px-3">
+                                            {row.requestedDescription}
+                                          </td>
+                                        );
+                                      case 'offered':
+                                        return (
+                                          <td key={colKey} className="py-2.5 px-3 font-medium">
+                                            {row.offeredDescription}
+                                          </td>
+                                        );
+                                      case 'uom':
+                                        return (
+                                          <td
+                                            key={colKey}
+                                            className="py-2.5 px-2 text-center font-mono-tabular"
+                                          >
+                                            {row.uom}
+                                          </td>
+                                        );
+                                      case 'qty':
+                                        return (
+                                          <td
+                                            key={colKey}
+                                            className="py-2.5 px-2 text-right font-mono-tabular"
+                                          >
+                                            {row.qty}
+                                          </td>
+                                        );
+                                      case 'packages':
+                                        return (
+                                          <td key={colKey} className="py-2.5 px-2 text-center font-mono-tabular">
+                                            {row.boxes ? `${row.boxes} pkg` : '—'}
+                                            {row.boxDims && <div className="text-[11px] text-slate-500">{row.boxDims} cm</div>}
+                                          </td>
+                                        );
+                                      case 'carton':
+                                        return (
+                                          <td
+                                            key={colKey}
+                                            className="py-2.5 px-2 text-center font-mono-tabular"
+                                          >
+                                            {row.cartonNo || '—'}
+                                          </td>
+                                        );
+                                      case 'net_wt':
+                                        return (
+                                          <td
+                                            key={colKey}
+                                            className="py-2.5 px-2.5 text-right font-mono-tabular"
+                                          >
+                                            {formatNumber(row.netWtKg, 2)}
+                                          </td>
+                                        );
+                                      case 'gross_wt':
+                                        return (
+                                          <td
+                                            key={colKey}
+                                            className="py-2.5 px-2.5 text-right font-mono-tabular font-medium"
+                                          >
+                                            {formatNumber(row.grossWtKg, 2)}
+                                          </td>
+                                        );
+                                      case 'unit_val':
+                                        return (
+                                          <td
+                                            key={colKey}
+                                            className="py-2.5 px-2.5 text-right font-mono-tabular"
+                                          >
+                                            {formatMoney(isPO ? row.supplierUnitCost : row.activeUnitPrice)}
+                                          </td>
+                                        );
+                                      case 'total_val':
+                                        return (
+                                          <td
+                                            key={colKey}
+                                            className="py-2.5 px-2.5 text-right font-mono-tabular font-medium"
+                                          >
+                                            {formatMoney(isPO ? row.supplierTotalCost : row.activeTotalPrice)}
+                                          </td>
+                                        );
+                                      default:
+                                        return <td key={colKey} />;
+                                    }
+                                  })}
+                                </tr>
+                              ))
+                            )}
+                          </tbody>
+                        </table>
+                      </div>
+
+                      {/* Final Page ONLY: Totals Block + Relocated Commercial / Shipment Details + Bank + Signatures */}
+                      {slice.isLastPage && (
+                        <>
+                          {/* Totals Block */}
+                          <div className="flex justify-end">
+                            {isLogistics ? (
+                              <div
+                                className="w-full rounded-md p-4 text-xs font-mono-tabular space-y-1.5 border"
+                                style={{ backgroundColor: theme.totalBg, borderColor: theme.border }}
+                              >
+                                <div className="flex justify-between">
+                                  <span className="text-slate-600 font-semibold">TOTAL LINE QUANTITY</span>
+                                  <span className="font-semibold text-slate-900">{calc.totalQty}</span>
+                                </div>
+                                <div className="flex justify-between">
+                                  <span className="text-slate-600 font-semibold">TOTAL NUMBER OF CARTONS</span>
+                                  <span className="font-semibold text-slate-900">{calc.totalBoxes || '—'}</span>
+                                </div>
+                                <div className="flex justify-between">
+                                  <span className="text-slate-600 font-semibold">TOTAL NET WEIGHT (KG)</span>
+                                  <span className="font-semibold text-slate-900">
+                                    {formatNumber(calc.plTotalNetWt, 2)} KG
+                                  </span>
+                                </div>
+                                <div className="flex justify-between">
+                                  <span className="text-slate-600 font-semibold">TOTAL GROSS WEIGHT (KG)</span>
+                                  <span className="font-bold text-slate-900">
+                                    {formatNumber(calc.plTotalGrossWt, 2)} KG
+                                  </span>
+                                </div>
+                                <div className="flex justify-between pt-1.5 border-t border-slate-300/60">
+                                  <span className="text-slate-600 font-semibold">TOTAL DIMENSIONS (L × W × H, CM)</span>
+                                  <span className="font-medium text-slate-900">{uniqueDims || '—'}</span>
+                                </div>
+                              </div>
+                            ) : isPO ? (
+                              <div
+                                className="w-full sm:w-80 rounded-md p-4 text-sm font-mono-tabular border"
+                                style={{ backgroundColor: theme.totalBg, borderColor: theme.strongBorder }}
+                              >
+                                <div className="flex justify-between font-bold text-slate-900">
+                                  <span>TOTAL ORDER COST ({curr})</span>
+                                  <span>{formatMoney(calc.totalSupplierCost)}</span>
+                                </div>
+                              </div>
+                            ) : (
+                              <div className="w-full sm:w-96 text-xs font-mono-tabular">
+                                <div className="flex justify-between py-2 border-b border-slate-200">
+                                  <span className="text-slate-600">GOODS SUBTOTAL</span>
+                                  <span className="font-medium text-slate-900">
+                                    {formatMoney(calc.goodsSubtotal, curr)}
+                                  </span>
+                                </div>
+                                <div className="flex justify-between py-2 border-b border-slate-200">
+                                  <span className="text-slate-600">
+                                    FREIGHT &amp; DOCUMENTATION · {calc.freightMode === 'sea' ? 'SEA' : 'AIR'} FREIGHT ({job.controls.incoterm})
+                                  </span>
+                                  <span className="font-medium text-slate-900">
+                                    {formatMoney(calc.customerFreight, curr)}
+                                  </span>
+                                </div>
+                                <div
+                                  className="flex justify-between py-3 px-3 mt-1 rounded-sm text-sm font-bold border-t border-b-2"
+                                  style={{
+                                    backgroundColor: theme.totalBg,
+                                    borderColor: theme.strongBorder,
+                                    color: theme.primary,
+                                  }}
+                                >
+                                  <span>GRAND TOTAL {job.controls.incoterm} {job.controls.destination} ({curr})</span>
+                                  <span>{formatMoney(calc.grandTotal)}</span>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+
+                          {/* Relocated Commercial / Shipment Details Below Grand Total */}
+                          <div
+                            className="rounded-md border p-4 text-xs space-y-2"
+                            style={{ borderColor: theme.border, backgroundColor: theme.secondaryBg }}
+                          >
+                            <div
+                              className="font-bold uppercase tracking-wider text-[11px] pb-1 border-b"
+                              style={{ color: theme.primary, borderColor: theme.border }}
+                            >
+                              {isLogistics
+                                ? prefix === 'PL'
+                                  ? 'SHIPMENT DETAILS'
+                                  : 'DELIVERY & SHIPMENT DETAILS'
+                                : isPO
+                                ? 'PURCHASE ORDER TERMS & DETAILS'
+                                : 'TERMS OF SALE'}
+                            </div>
+
+                            {prefix === 'PL' ? (
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1.5">
+                                <div><span className="text-slate-500">Shipment Date:</span> <span className="font-medium text-slate-900">{job.controls.shipDate || '—'}</span></div>
+                                <div><span className="text-slate-500">Port of Loading:</span> <span className="font-medium text-slate-900">{job.controls.portOfLoading || '—'}</span></div>
+                                <div><span className="text-slate-500">Incoterm &amp; Destination:</span> <span className="font-medium text-slate-900">{job.controls.incoterm} · {job.controls.destination}</span></div>
+                                <div><span className="text-slate-500">Transport / Vessel / AWB Ref.:</span> <span className="font-mono-tabular font-medium text-slate-900">{job.controls.transportRef || '—'}</span></div>
+                                <div><span className="text-slate-500">PI / Customer PO Ref.:</span> <span className="font-mono-tabular font-medium text-slate-900">{[job.issuedDocs.PI?.docNumber, job.controls.customerPoRef].filter(Boolean).join(' / ') || '—'}</span></div>
+                              </div>
+                            ) : prefix === 'DN' ? (
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1.5">
+                                <div><span className="text-slate-500">Delivery Date:</span> <span className="font-medium text-slate-900">{job.controls.deliveryDate || '—'}</span></div>
+                                <div><span className="text-slate-500">Transport / BL / Truck Ref.:</span> <span className="font-mono-tabular font-medium text-slate-900">{job.controls.transportRef || '—'}</span></div>
+                                <div><span className="text-slate-500">Incoterm &amp; Destination:</span> <span className="font-medium text-slate-900">{job.controls.incoterm} · {job.controls.destination}</span></div>
+                                <div><span className="text-slate-500">Received By:</span> <span className="font-medium text-slate-900">{job.controls.receivedBy || '—'}</span></div>
+                                <div><span className="text-slate-500">PI / Customer PO Ref.:</span> <span className="font-mono-tabular font-medium text-slate-900">{[job.issuedDocs.PI?.docNumber, job.controls.customerPoRef].filter(Boolean).join(' / ') || '—'}</span></div>
+                              </div>
+                            ) : isPO ? (
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1.5">
+                                <div><span className="text-slate-500">Incoterm &amp; Destination:</span> <span className="font-medium text-slate-900">{job.controls.incoterm} · {job.controls.destination}</span></div>
+                                <div><span className="text-slate-500">Currency:</span> <span className="font-mono-tabular font-medium text-slate-900">{curr}</span></div>
+                                <div><span className="text-slate-500">Supplier Quote Ref.:</span> <span className="font-mono-tabular font-medium text-slate-900">{job.controls.supplierRef || '—'}</span></div>
+                                <div><span className="text-slate-500">PI Cross-Ref.:</span> <span className="font-mono-tabular font-medium text-slate-900">{job.issuedDocs.PI?.docNumber || '—'}</span></div>
+                                <div><span className="text-slate-500">Payment Terms:</span> <span className="font-medium text-slate-900">{job.controls.paymentTerms || '—'}</span></div>
+                                <div><span className="text-slate-500">Delivery Lead Time:</span> <span className="font-medium text-slate-900">{job.controls.deliveryLeadTime || '—'}</span></div>
+                              </div>
+                            ) : (
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1.5">
+                                <div><span className="text-slate-500">Price:</span> <span className="font-medium text-slate-900">{job.controls.incoterm} · {job.controls.destination} ({curr})</span></div>
+                                <div><span className="text-slate-500">Payment Terms:</span> <span className="font-medium text-slate-900">{job.controls.paymentTerms || '—'}</span></div>
+                                <div><span className="text-slate-500">Delivery Lead Time:</span> <span className="font-medium text-slate-900">{job.controls.deliveryLeadTime || '—'}</span></div>
+                                <div><span className="text-slate-500">RFQ / Customer PO:</span> <span className="font-mono-tabular font-medium text-slate-900">{[job.controls.rfqRef, job.controls.customerPoRef].filter(Boolean).join(' / ') || '—'}</span></div>
+                              </div>
+                            )}
+                          </div>
+
+                          {/* Bank Details, Remarks & Signatures */}
+                          <div className="pt-4 border-t border-slate-200 space-y-5 text-xs text-slate-600">
+                            {(prefix === 'PI' || prefix === 'CI') && (
+                              <div className="space-y-1">
+                                <div className="font-bold uppercase tracking-wider text-[11px]" style={{ color: theme.primary }}>
+                                  BANK DETAILS
+                                </div>
+                                <div className="font-mono-tabular text-[11px] text-slate-700">
+                                  {company.bankDetails}
+                                </div>
+                              </div>
+                            )}
+                            {job.controls.remarks.trim() && (
+                              <div>
+                                <span className="font-semibold text-slate-800">Remarks: </span>
+                                <span className="whitespace-pre-line">{job.controls.remarks}</span>
+                              </div>
+                            )}
+
+                            {((job.controls.authorizedSignatory ?? '').trim() ||
+                              (job.controls.counterpartySignatory ?? '').trim()) && (
+                              <div className="grid grid-cols-2 gap-10 pt-6">
+                                <div>
+                                  {(job.controls.authorizedSignatory ?? '').trim() && (
+                                    <div className="border-t border-slate-400 pt-2 font-medium text-slate-800">
+                                      {job.controls.authorizedSignatory}
+                                    </div>
+                                  )}
+                                </div>
+                                <div>
+                                  {(job.controls.counterpartySignatory ?? '').trim() && (
+                                    <div className="border-t border-slate-400 pt-2 font-medium text-slate-800">
+                                      {job.controls.counterpartySignatory}
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        </>
                       )}
                     </div>
                   </div>
-                )}
+                ))}
               </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 };

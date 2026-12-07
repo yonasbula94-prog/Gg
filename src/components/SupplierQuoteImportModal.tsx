@@ -644,7 +644,7 @@ export const SupplierQuoteImportModal: React.FC<SupplierQuoteImportModalProps> =
               <div className="space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-slate-800">
-                    Captured Line Items ({selectedCount} selected · Max 20 rows)
+                    Captured Line Items ({selectedCount} selected)
                   </span>
                   <div className="flex items-center gap-2">
                     {tables.length > 0 && (

@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   ArrowRight,
   BarChart3,
+  BookOpen,
   Check,
   Clock,
   Eye,
@@ -30,6 +31,7 @@ import {
 } from '../utils/calculations';
 import { DashboardPdfOrientation, exportDashboardReportPdf } from "../utils/dashboardPdf";
 import { exportDashboardReportXlsx } from '../utils/excelEngine';
+import { exportInstructionsManualPdf } from '../utils/instructionsPdf';
 import { useRowSelection } from '../hooks/useRowSelection';
 import { HelpTip } from './HelpTip';
 
@@ -95,6 +97,7 @@ export const JobTrackerDashboard: React.FC<JobTrackerDashboardProps> = ({
   const [stageFilter, setStageFilter] = useState<StageFilter>('ALL');
   const [exportingExcel, setExportingExcel] = useState(false);
   const [exportingPdf, setExportingPdf] = useState(false);
+  const [exportingGuide, setExportingGuide] = useState(false);
   const [pdfModalOpen, setPdfModalOpen] = useState(false);
   const [pdfOrientation, setPdfOrientation] = useState<DashboardPdfOrientation>("landscape");
   const jobSel = useRowSelection<string>();
@@ -134,6 +137,18 @@ export const JobTrackerDashboard: React.FC<JobTrackerDashboardProps> = ({
       onNotify("Could not generate Dashboard PDF report. Please try again.");
     } finally {
       setExportingPdf(false);
+    }
+  };
+
+  const handleDownloadGuidePdf = async () => {
+    setExportingGuide(true);
+    try {
+      const filename = await exportInstructionsManualPdf(company, theme);
+      onNotify(`Downloaded How-To Manual PDF: ${filename}`);
+    } catch {
+      onNotify('Could not generate How-To Manual PDF. Please try again.');
+    } finally {
+      setExportingGuide(false);
     }
   };
 
@@ -407,6 +422,17 @@ export const JobTrackerDashboard: React.FC<JobTrackerDashboardProps> = ({
         </div>
 
         <div className="no-print flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={exportingGuide}
+            onClick={handleDownloadGuidePdf}
+            title="Download complete How-to-Use, Blocking rules & LAN Setup manual as PDF"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 cursor-pointer min-h-[40px] whitespace-nowrap disabled:opacity-50"
+          >
+            <BookOpen className="w-3.5 h-3.5 text-slate-700" />
+            <span>{exportingGuide ? 'Preparing Guide...' : 'How to Use (PDF)'}</span>
+          </button>
+
           <button
             type="button"
             disabled={exportingExcel}

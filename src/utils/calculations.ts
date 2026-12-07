@@ -70,9 +70,8 @@ export function isRowEmpty(row: JobItemRow): boolean {
  */
 export function calculateJob(job: ProcurementJob): JobCalculationSummary {
   const activeMarkup = clampRate(job.freight.selectedMarkupPct, 0.2, 5);
-  const rawVatRate = clampRate(job.controls.vatRate, 0.05, 1);
   const includeVat = job.controls.includeVat !== false;
-  const effectiveVatRate = includeVat ? rawVatRate : 0;
+  const effectiveVatRate = includeVat ? 0.05 : 0;
   const vatMultiplier = 1 + effectiveVatRate;
 
   let activeRowCount = 0;
@@ -241,8 +240,14 @@ export function calculateJob(job: ProcurementJob): JobCalculationSummary {
       : 'KG';
 
   const docChargeAmount = round2(baseFreight * docChargePct);
-  const loadingChargeAmount = freightMode === 'sea' ? round2(baseFreight * loadingPct) : 0;
-  const freightWithDoc = round2(baseFreight + docChargeAmount + loadingChargeAmount);
+  const loadingChargeAmount = round2(baseFreight * loadingPct);
+  const includeInlandTransport = job.freight.includeInlandTransport === true;
+  const inlandTransportAmount = includeInlandTransport
+    ? round2(safeNonNeg(job.freight.inlandTransportCost) ?? 0)
+    : 0;
+  const freightWithDoc = round2(
+    baseFreight + docChargeAmount + loadingChargeAmount + inlandTransportAmount
+  );
   const freightMarkupAmount = round2(freightWithDoc * freightMarkupPct);
   const customerFreight = round2(freightWithDoc + freightMarkupAmount);
 
@@ -288,6 +293,7 @@ export function calculateJob(job: ProcurementJob): JobCalculationSummary {
     freightMarkupPct,
     baseFreight,
     docChargeAmount,
+    inlandTransportAmount,
     freightWithDoc,
     freightMarkupAmount,
     customerFreight,
@@ -341,7 +347,7 @@ export function validateForIssue(
   if (calc.activeRowCount === 0) {
     issues.push({
       field: 'items',
-      message: 'Cannot issue yet: enter at least one line item in rows 17–36.',
+      message: 'Cannot issue yet: enter at least one line item.',
     });
     return issues;
   }

@@ -453,7 +453,7 @@ export const IPadJobEditor: React.FC<IPadJobEditorProps> = ({
           className="w-full min-h-[48px] flex items-center justify-center gap-2 rounded-xl border-2 border-dashed border-slate-300 bg-white text-sm font-semibold text-slate-700 hover:border-slate-900 hover:text-slate-900 transition-colors cursor-pointer"
         >
           <Plus className="w-4 h-4" />
-          <span>Add Line Item (Row {items[firstEmptyIdx].rowNumber} of 36)</span>
+          <span>Add Line Item (Row {items[firstEmptyIdx].rowNumber})</span>
         </button>
       )}
     </div>

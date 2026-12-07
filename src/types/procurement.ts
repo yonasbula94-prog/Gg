@@ -141,7 +141,7 @@ export interface CustomColumnDef {
 }
 
 export interface JobItemRow {
-  rowNumber: number; // Strictly 17..36 (20 fixed rows)
+  rowNumber: number; // Dynamic 17+ (unlimited rows)
   requestedDescription: string;
   offeredDescription: string;
   uom: string;
@@ -178,9 +178,12 @@ export interface FreightConfig {
   mode?: FreightMode;
   containers?: ContainerCounts;
   containerRates?: ContainerCounts;
-  loadingChargePct?: number; // Sea only; percentage of container freight (Default 0.05)
+  loadingChargePct?: number; // Percentage of base freight for both air & sea (Default 0.05)
   // Freight has its own markup. Missing = same as the item markup (existing jobs unchanged).
   freightMarkupPct?: number;
+  // Optional inland transport cost in job currency, controlled by on/off toggle
+  includeInlandTransport?: boolean;
+  inlandTransportCost?: number;
 }
 
 export interface JobControls {
@@ -191,8 +194,8 @@ export interface JobControls {
   currency: string;
   incoterm: string;
   destination: string;
-  includeVat: boolean; // Internal PRICE CALC toggle: when true, VAT is folded into customer Unit Price
-  vatRate: number; // Internal PRICE CALC VAT rate (default 0.05 = 5%, hidden from end-user docs)
+  includeVat: boolean; // Internal PRICE CALC toggle: when true, fixed 5% VAT is folded into customer Unit Price
+  vatRate: number; // Fixed 0.05 (5%) internal VAT rate when includeVat is true, hidden from end-user docs
   paymentTerms: string;
   deliveryLeadTime: string;
   rfqRef: string;
@@ -296,7 +299,7 @@ export interface ProcurementJob {
   freight: FreightConfig;
   customColumns?: CustomColumnDef[];
   columnOrder?: string[]; // Custom visual order of standard + extra columns across all 6 docs
-  items: JobItemRow[]; // Always length 20, rowNumber 17..36
+  items: JobItemRow[]; // Dynamic row count >= 20, rowNumber 17 + idx
   issuedDocs: Partial<Record<DocPrefix, IssuedDocRecord>>;
   version?: number; // Optimistic concurrency version for multi-user cloud sync
 }
@@ -367,6 +370,14 @@ export interface ConfirmDialogRequest {
   onConfirm: () => void;
 }
 
+export interface LanRegistryConfig {
+  enabled: boolean;
+  serverUrl: string;
+  autoSync: boolean;
+  lastSyncedAt?: string;
+}
+
+
 export interface ComputedRow {
   rowNumber: number;
   index: number; // 1..20
@@ -416,6 +427,7 @@ export interface JobCalculationSummary {
   freightMarkupPct: number;
   baseFreight: number;
   docChargeAmount: number;
+  inlandTransportAmount: number;
   freightWithDoc: number;
   freightMarkupAmount: number;
   customerFreight: number; // Separate line after Goods Subtotal
